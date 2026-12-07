@@ -19,8 +19,8 @@ Testler:
 python -m pytest -q
 ```
 
-Ayrıntılı ve hoca odaklı kısa rehber:
-[`docs/HOCA_ICIN_KILAVUZ.md`](docs/HOCA_ICIN_KILAVUZ.md).
+Ayrıntılı kurulum ve kullanım rehberi:
+[`docs/KURULUM_VE_KULLANIM_KILAVUZU.md`](docs/KURULUM_VE_KULLANIM_KILAVUZU.md).
 
 ## Güncel durum
 
@@ -211,10 +211,8 @@ SistemlerVeSinyalisleme/
 ├── docs/
 │   ├── VARSAYIMLAR.md
 │   ├── MIMARI.md
-│   ├── SAVUNMA_HAZIRLIK.md
 │   ├── YAPAY_ZEKA_BEYANI.md
-│   ├── TESLIM_KONTROL_LISTESI.md
-│   └── HOCA_ICIN_KILAVUZ.md
+│   └── KURULUM_VE_KULLANIM_KILAVUZU.md
 ├── main.py                 # Arayüz giriş noktası (python main.py)
 ├── pyproject.toml
 ├── requirements.txt

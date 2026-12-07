@@ -1,4 +1,4 @@
-# Hoca İçin Kısa Kullanım Kılavuzu
+# Kurulum ve Kullanım Kılavuzu
 
 Bu proje, ayrık zamanlı iki sinyalin konvolüsyonunu hesaplayan ve sonucu
 grafiklerle gösteren Türkçe bir masaüstü uygulamasıdır. Kurulumdan sonra

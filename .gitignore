@@ -15,6 +15,7 @@ dist/
 logs/
 *.log
 *.zip
+kisisel_notlar/
 ~$*.docx
 *.docx~
 .DS_Store
