@@ -19,6 +19,9 @@ Testler:
 python -m pytest -q
 ```
 
+Ayrıntılı ve hoca odaklı kısa rehber:
+[`docs/HOCA_ICIN_KILAVUZ.md`](docs/HOCA_ICIN_KILAVUZ.md).
+
 ## Güncel durum
 
 | Katman | İçerik | Durum |
@@ -210,7 +213,8 @@ SistemlerVeSinyalisleme/
 │   ├── MIMARI.md
 │   ├── SAVUNMA_HAZIRLIK.md
 │   ├── YAPAY_ZEKA_BEYANI.md
-│   └── TESLIM_KONTROL_LISTESI.md
+│   ├── TESLIM_KONTROL_LISTESI.md
+│   └── HOCA_ICIN_KILAVUZ.md
 ├── main.py                 # Arayüz giriş noktası (python main.py)
 ├── pyproject.toml
 ├── requirements.txt
