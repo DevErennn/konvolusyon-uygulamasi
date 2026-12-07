@@ -1,0 +1,14 @@
+numpy>=2.0,<3.0
+matplotlib>=3.8,<4.0
+python-docx>=1.1,<2.0
+pytest>=8.0,<10.0
+pytest-cov>=5.0,<8.0
+# Yalnızca testlerde referans karşılaştırması için (lfilter); çalışma zamanında gerekmez
+scipy>=1.13,<2.0
+ruff>=0.6
+mypy>=1.10
+flake8>=7.0
+# İsteğe bağlı: arayüz ekran görüntüsü betiği (rapor kanıtı)
+mss>=9.0
+# İsteğe bağlı: 2B görüntü denemeleri (Katman C)
+Pillow>=10.0

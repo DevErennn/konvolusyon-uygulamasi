@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "konvolusyon-laboratuvari"
+version = "0.5.0"
+description = "Ayrık zamanlı konvolüsyon ve LTI sistem analiz platformu"
+requires-python = ">=3.10"
+dependencies = ["numpy>=2.0,<3.0"]
+
+[project.optional-dependencies]
+arayuz = ["matplotlib>=3.8,<4.0"]
+rapor = ["python-docx>=1.1,<2.0"]
+test = ["pytest>=8.0,<10.0", "pytest-cov>=5.0,<8.0", "scipy>=1.13,<2.0"]
+
+[tool.setuptools.packages.find]
+include = ["konvolusyon*", "arayuz*", "rapor_uretici*"]
+
+[tool.pytest.ini_options]
+testpaths = ["testler"]
+addopts = "-ra --strict-markers"
+pythonpath = ["."]
+markers = [
+    "yavas: uzun süren performans/referans testleri",
+    "arayuz: Tk gerektiren arayüz testleri",
+]
+
+[tool.coverage.run]
+source = ["konvolusyon"]
+branch = true
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true

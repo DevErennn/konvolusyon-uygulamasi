@@ -1,0 +1,10 @@
+﻿x baslangic: -2 x: [1.0, 2.0, 3.0, 4.0]
+dogrudan  y.bas=-2 y=[1.0, 3.0, 5.0, 7.0, 4.0]
+vektor    y.bas=-2 y=[1.0, 3.0, 5.0, 7.0, 4.0]
+toeplitz  y.bas=-2 y=[1.0, 3.0, 5.0, 7.0, 4.0]
+dairesel  y.bas=-2 y=[1.0, 3.0, 5.0, 7.0, 4.0]
+fft       y.bas=-2 y=[1.0, 3.0, 5.0, 7.0, 4.0]
+ondalik virgul: [1.5, 2.5]
+ifade: [1.0, 0.5, 0.25, 0.125]
+guvenlik reddi OK: ─░zin verilmeyen fonksiyon: '__import__'.
+ayristirma hatasi OK: 2. de─şer 'abc' say─▒ya ├ğevrilemedi.
