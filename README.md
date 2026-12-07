@@ -4,6 +4,21 @@ Ayrık zamanlı konvolüsyon ve LTI sistem analizi için hazırlanmış Türkçe
 Python uygulaması. Bu depo, "Sinyaller ve Sistemler" dönem projesinin
 teslimidir.
 
+## Hızlı başlangıç (hoca için)
+
+Python 3.10 veya üzeri gerekir. Proje kök dizininde:
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+Testler:
+
+```bash
+python -m pytest -q
+```
+
 ## Güncel durum
 
 | Katman | İçerik | Durum |
