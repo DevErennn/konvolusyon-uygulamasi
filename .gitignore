@@ -20,3 +20,8 @@ kisisel_notlar/
 *.docx~
 .DS_Store
 Thumbs.db
+
+# Kapak bilgileri (ad, öğrenci no) Word üzerinde elle doldurulduğu için
+# rapor dosyaları depoda izlenmez.
+rapor.docx
+rapor.pdf
