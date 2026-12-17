@@ -72,7 +72,7 @@ def fir_filtrele(ornekler: np.ndarray, h: Sinyal) -> Sinyal:
         raise GecersizSinyalHatasi("Ses örnekleri NaN/sonsuz içeremez.")
     if not isinstance(h, Sinyal):
         raise GecersizSinyalHatasi("FIR çekirdeği Sinyal olmalı.")
-    return konvolusyon(Sinyal(dizi, 0, "ses"), h, "vektor")
+    return konvolusyon(Sinyal(dizi, 0, "ses"), h, "otomatik")
 
 
 def wav_filtrele(

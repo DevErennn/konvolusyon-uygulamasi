@@ -1,7 +1,7 @@
 # Konvolüsyon Laboratuvarı
 
 Ayrık zamanlı konvolüsyon ve LTI sistem analizi için hazırlanmış Türkçe bir
-Python uygulaması. Bu depo, "Sinyaller ve Sistemler" dönem projesinin
+Python uygulaması. Bu depo, "Sistemler ve Sinyal İşleme" dersi dönem projesinin
 teslimidir.
 
 ## Hızlı başlangıç (hoca için)
@@ -31,7 +31,7 @@ Ayrıntılı kurulum ve kullanım rehberi:
 | A — Arayüz | Tkinter sekmeli GUI, Sekme 1 (giriş + 3 grafik + tablo + dışa aktarma), tema, kısayollar | **Tamamlandı (Aşama 3)** |
 | B — Sekmeler | Animasyon, özellik doğrulama, LTI, yöntem karşılaştırma | **Tamamlandı (Aşama 4)** |
 | C — Ek araçlar | Bloklu konvolüsyon, fark denklemi, bağlantılar, dekonvolüsyon, korelasyon, sürekli zaman, ses, 2B | **Tamamlandı (Aşama 5)** |
-| A — Rapor | `rapor.docx` (271 sayfa) ve `rapor.pdf`, tüm şekil/tablolar gerçek hesaplardan | **Tamamlandı (Aşama 6–7)** |
+| A — Rapor | `rapor.docx` (295 sayfa) ve `rapor.pdf`, tüm şekil/tablolar gerçek hesaplardan | **Tamamlandı (Aşama 6–7)** |
 
 > **Sürüm:** `konvolusyon.__version__ == "0.5.0"`. Bu sürümde `python main.py`
 > ile çalışan arayüz, altı sekme (Ek Araçlar dâhil), tam test/lint altyapısı ve
@@ -102,7 +102,7 @@ python -m pytest --cov=konvolusyon --cov-report=term-missing
 python -m pytest --doctest-modules konvolusyon -q
 ```
 
-Son çalıştırma: **470 test geçti, 0 atlandı**, `konvolusyon/` dal kapsamı **%92**,
+Son çalıştırma: **595 test geçti, 0 atlandı**, `konvolusyon/` dal kapsamı **%92**,
 `ruff` ve `mypy` temiz. Ayrıca `--doctest-modules` ile docstring örnekleri
 geçmektedir. Tam çıktı: [`test_sonuclari.txt`](test_sonuclari.txt),
 [`lint_sonuc.txt`](lint_sonuc.txt).
@@ -195,7 +195,7 @@ SistemlerVeSinyalisleme/
 │   ├── metinler.py         # Tüm arayüz metinleri (Türkçe)
 │   ├── temalar.py          # Açık/koyu tema ve yazı boyutu
 │   └── ayarlar.py          # Kalıcı kullanıcı ayarları (JSON)
-├── testler/                # 470 pytest testi (parametriklerle)
+├── testler/                # 595 pytest testi (parametriklerle)
 ├── rapor_uretici/
 │   ├── grafik_uret.py      # 200 dpi rapor şekilleri
 │   ├── akis_diyagramlari.py# Algoritma akış diyagramları
@@ -216,7 +216,7 @@ SistemlerVeSinyalisleme/
 ├── main.py                 # Arayüz giriş noktası (python main.py)
 ├── pyproject.toml
 ├── requirements.txt
-├── rapor.docx              # Word raporu (271 sayfa)
+├── rapor.docx              # Word raporu (295 sayfa)
 ├── rapor.pdf               # Word'den alınan PDF
 ├── test_sonuclari.txt      # pytest -v + kapsam çıktısı
 ├── lint_sonuc.txt          # ruff / mypy çıktısı
@@ -226,7 +226,7 @@ SistemlerVeSinyalisleme/
 ## Belgelenen kurallar
 
 - **Ondalık virgül:** Virgül, iki rakam arasında ve metinde bağımsız bir
-  ayırıcı (noktalı virgül, satır sonu veya virgülden sonra gelmeyen boşluk)
+  ayırıcı (noktalı virgül veya virgüle bitişik olmayan boşluk/satır sonu)
   varsa ondalık ayırıcıdır; aksi halde liste ayırıcısıdır.
   `1,5; 2,5` → `[1.5, 2.5]`, `1,5` → `[1, 5]`.
 - **Orijin işareti:** `{1, 2, [3], 4}` → başlangıç indeksi `-2`.

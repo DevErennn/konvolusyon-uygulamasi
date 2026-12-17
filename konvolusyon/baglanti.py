@@ -13,6 +13,7 @@ import numpy as np
 from .cekirdek import konvolusyon
 from .hatalar import GecersizSinyalHatasi
 from .sinyal import Sinyal
+from .yardimci import MAKS_SINYAL_UZUNLUGU
 
 
 def seri_baglanti(h1: Sinyal, h2: Sinyal) -> Sinyal:
@@ -39,7 +40,7 @@ def paralel_baglanti(h1: Sinyal, h2: Sinyal) -> Sinyal:
     Example:
         >>> h1, h2 = Sinyal([1, 2], 0), Sinyal([3], -1)
         >>> paralel_baglanti(h1, h2).degerler.tolist()
-        [1.0, 5.0]
+        [3.0, 1.0, 2.0]
     """
     if not isinstance(h1, Sinyal) or not isinstance(h2, Sinyal):
         raise GecersizSinyalHatasi("Paralel bağlantı girdileri Sinyal olmalı.")
@@ -56,9 +57,10 @@ def geri_besleme(
 
     İleri yol ``h1``, geri besleme yolu ``h2`` olmak üzere kapalı çevrim
 
-    ``H = H1 / (1 + H1 H2) = H1 (δ - H1 H2 + (H1 H2)^2 - ...)``
+    ``H = H1 / (1 + z^{-1} H1 H2) = H1 (1 - z^{-1} H1 H2 + (z^{-1} H1 H2)^2 - ...)``
 
-    serisiyle hesaplanır. Seri, ``terim_sayisi`` kadar terimde kesilir ve
+    serisiyle hesaplanır. Döngüdeki bir örneklik gecikme (``z^{-1}``), çıkışın
+    aynı andaki kendisine bağlı olduğu gecikmesiz (cebirsel) döngüyü önler. Seri, ``terim_sayisi`` kadar terimde kesilir ve
     sonuç ilk ``uzunluk`` örnekle sınırlanır. Yaklaşıklık, kararlı sistemlerde
     yeterli sayıda terimle iyileşir.
 
@@ -90,6 +92,10 @@ def geri_besleme(
         raise GecersizSinyalHatasi("Geri besleme uzunluğu tamsayı olmalı.")
     if int(uzunluk) < 1:
         raise GecersizSinyalHatasi("Geri besleme uzunluğu en az 1 olmalı.")
+    if int(uzunluk) > MAKS_SINYAL_UZUNLUGU:
+        raise GecersizSinyalHatasi(
+            f"Geri besleme uzunluğu en fazla {MAKS_SINYAL_UZUNLUGU} olabilir."
+        )
     if isinstance(terim_sayisi, bool) or not isinstance(
         terim_sayisi, (int, np.integer)
     ):
@@ -100,7 +106,7 @@ def geri_besleme(
     hedef = int(uzunluk)
     tur = np.result_type(h1.degerler.dtype, h2.degerler.dtype)
     toplam = np.zeros(hedef, dtype=tur)
-    # Seri: h1 - z^-1(h1*h2*h1) + z^-2(h1*h2)^2*h1 - ...
+    # Seri: h1 - z^-1 (h1*h2)*h1 + z^-2 (h1*h2)*(h1*h2)*h1 - ...
     terim = np.zeros(hedef, dtype=tur)
     terim[: min(hedef, h1.uzunluk)] = h1.degerler[:hedef]
     for _ in range(int(terim_sayisi)):

@@ -24,12 +24,12 @@ from konvolusyon.dosya_io import (
     sinyal_csv_yaz,
     sinyal_json_yaz,
 )
-from konvolusyon.hatalar import KonvolusyonHatasi
+from konvolusyon.hatalar import KonvolusyonHatasi, YontemHatasi
 from konvolusyon.sinyal import Sinyal
 
 from .grafik_panelleri import SinyalGrafigi, birlesik_figur
 from .metinler import METINLER as M
-from .ortak import kisa_sayi
+from .ortak import ayni_sinyal, hata_goster, kisa_sayi
 from .sinyal_girisi import SinyalGirisPaneli, sinyal_metni
 
 YONTEM_ESLEME: dict[str, str] = {
@@ -41,6 +41,30 @@ YONTEM_ESLEME: dict[str, str] = {
     "FFT tabanlı": "fft",
 }
 YONTEM_TERS = {deger: anahtar for anahtar, deger in YONTEM_ESLEME.items()}
+
+ISLEM_SINIRLARI: dict[str, int] = {
+    "dogrudan": 30_000_000,
+    "toeplitz": 60_000_000,
+    "dairesel": 2_000_000_000,
+}
+"""Arayüzde izin verilen en fazla işlem (Toeplitz'de matris elemanı) sayısı.
+
+Sınır aşılırsa uygulama dakikalarca kilitlenmek yerine FFT'yi önerir.
+"""
+
+
+def _sinir_kontrol(x: Sinyal, h: Sinyal, yontem: str) -> None:
+    n, m = x.uzunluk, h.uzunluk
+    maliyet = {
+        "dogrudan": n * m,
+        "toeplitz": (n + m - 1) * n,
+        "dairesel": (n + m - 1) ** 2,
+    }.get(yontem, 0)
+    if maliyet > ISLEM_SINIRLARI.get(yontem, maliyet):
+        raise YontemHatasi(
+            M["yontem_cok_yavas"].format(n=n, m=m, yontem=YONTEM_TERS[yontem])
+        )
+
 
 ORNEKLER: dict[str, tuple[str, int, str, int]] = {
     "Dikdörtgen * Dikdörtgen": ("1, 1, 1, 1", 0, "1, 1, 1", 0),
@@ -75,9 +99,9 @@ class KonvolusyonSekmesi(ttk.Frame):
         self._son_olcum: Olcum | None = None
         self._satirlar: list[tuple[int, str, float]] = []
         self._calisiyor = False
-        self._iptal = False
+        self._is_no = 0
         self._yok_edildi = False
-        self._kuyruk: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._kuyruk: queue.Queue[tuple[int, str, Any]] = queue.Queue()
         self._son_dizin = Path.cwd()
         self._insa_et()
 
@@ -176,7 +200,7 @@ class KonvolusyonSekmesi(ttk.Frame):
         disa_dugme.pack(side="left", padx=4)
 
         self.ilerleme = ttk.Progressbar(
-            kontrol, mode="indeterminate", length=90
+            kontrol, mode="determinate", length=90, value=0
         )
         self.ilerleme.pack(side="right", padx=(6, 0))
         self.iptal_dugme = ttk.Button(
@@ -236,12 +260,28 @@ class KonvolusyonSekmesi(ttk.Frame):
     # Önizleme ve hesaplama
     # ------------------------------------------------------------------
     def _onizleme(self) -> None:
-        x = self.x_panel.sinyal_uret_veya_none()
-        if x is not None:
-            self.g_x.ciz(x, "x[n]")
-        h = self.h_panel.sinyal_uret_veya_none()
-        if h is not None:
-            self.g_h.ciz(h, "h[n]")
+        sinyaller = []
+        for panel, grafik in ((self.x_panel, self.g_x), (self.h_panel, self.g_h)):
+            sinyal = panel.sinyal_uret_veya_none()
+            if sinyal is not None:
+                grafik.ciz(sinyal)
+            elif panel.bos_mu:
+                grafik.temizle()
+            sinyaller.append(sinyal)
+        if (
+            self._son_y is not None
+            and not self._calisiyor
+            and not self._sonuc_guncel_mi(*sinyaller)
+        ):
+            self.durum.set(M["girdi_degisti"])
+
+    def _sonuc_guncel_mi(self, x: Sinyal | None, h: Sinyal | None) -> bool:
+        """Eldeki ``y``, verilen ``x`` ve ``h`` çiftinden mi hesaplandı?"""
+        return (
+            self._son_y is not None
+            and ayni_sinyal(x, self._son_x)
+            and ayni_sinyal(h, self._son_h)
+        )
 
     def _yontem_anahtari(self) -> str:
         return YONTEM_ESLEME.get(self.yontem.get(), "otomatik")
@@ -253,6 +293,7 @@ class KonvolusyonSekmesi(ttk.Frame):
         """
         x = self.x_panel.sinyal_uret()
         h = self.h_panel.sinyal_uret()
+        _sinir_kontrol(x, h, self._yontem_anahtari())
         basla = time.perf_counter()
         y, olcum = konvolusyon(x, h, self._yontem_anahtari(), olc=True)
         sure = (time.perf_counter() - basla) * 1000.0
@@ -265,58 +306,68 @@ class KonvolusyonSekmesi(ttk.Frame):
         try:
             x = self.x_panel.sinyal_uret()
             h = self.h_panel.sinyal_uret()
+            yontem = self._yontem_anahtari()
+            _sinir_kontrol(x, h, yontem)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
-        yontem = self._yontem_anahtari()
         self._calisiyor = True
-        self._iptal = False
+        self._is_no += 1
         self._hesapla_dugme.configure(state="disabled")
         self.iptal_dugme.configure(state="normal")
+        self.ilerleme.configure(mode="indeterminate")
         self.ilerleme.start(12)
         self.durum.set(M["hesaplaniyor"])
         threading.Thread(
-            target=self._isci, args=(x, h, yontem), daemon=True
+            target=self._isci, args=(self._is_no, x, h, yontem), daemon=True
         ).start()
         self.after(60, self._kuyruk_kontrol)
 
-    def _isci(self, x: Sinyal, h: Sinyal, yontem: str) -> None:
+    def _isci(self, is_no: int, x: Sinyal, h: Sinyal, yontem: str) -> None:
         try:
             basla = time.perf_counter()
             y, olcum = konvolusyon(x, h, yontem, olc=True)
             sure = (time.perf_counter() - basla) * 1000.0
-            self._kuyruk.put(("ok", (x, h, y, olcum, sure)))
+            self._kuyruk.put((is_no, "ok", (x, h, y, olcum, sure)))
         except Exception as exc:  # noqa: BLE001 - arayüze raporlanacak
-            self._kuyruk.put(("hata", exc))
+            self._kuyruk.put((is_no, "hata", exc))
 
     def _kuyruk_kontrol(self) -> None:
-        if self._yok_edildi:
+        if self._yok_edildi or not self._calisiyor:
             return
         try:
-            tur, veri = self._kuyruk.get_nowait()
+            is_no, tur, veri = self._kuyruk.get_nowait()
         except queue.Empty:
             self.after(60, self._kuyruk_kontrol)
             return
+        if is_no != self._is_no:  # iptal edilmiş eski işin gecikmiş sonucu
+            self.after(0, self._kuyruk_kontrol)
+            return
         self._bitir()
         if tur == "ok":
-            if self._iptal:
-                self.durum.set(M["iptal_edildi"])
-                return
             x, h, y, olcum, sure = veri
             self._guncelle_sonuc(x, h, y, olcum, sure)
         else:
-            messagebox.showerror(M["hata"], str(veri), parent=self)
+            hata_goster(self, veri)
             self.durum.set(M["durum_hazir"])
 
     def _bitir(self) -> None:
         self._calisiyor = False
         self.ilerleme.stop()
+        # Boştayken yarım kalmış bir çubuk "hâlâ çalışıyor" izlenimi vermesin.
+        self.ilerleme.configure(mode="determinate", value=0)
         self._hesapla_dugme.configure(state="normal")
         self.iptal_dugme.configure(state="disabled")
 
     def _iptal_et(self) -> None:
+        """Süren hesabı bırakır; arayüz hemen yeniden kullanılabilir.
+
+        İş parçacığı zorla durdurulamaz; iş numarası değiştiği için geç gelen
+        sonucu yok sayılır.
+        """
         if self._calisiyor:
-            self._iptal = True
+            self._is_no += 1
+            self._bitir()
             self.durum.set(M["iptal_edildi"])
 
     def hesapla(self) -> None:
@@ -350,7 +401,12 @@ class KonvolusyonSekmesi(ttk.Frame):
                 maks=kisa_sayi(y.degerler[konum]),
                 maks_n=int(y.indisler[konum]),
                 toplam=kisa_sayi(y.toplam),
-                enerji=y.enerji,
+                enerji=kisa_sayi(y.enerji),
+            )
+            + (
+                M["alt_tasma"]
+                if not y.degerler.any() and x.degerler.any() and h.degerler.any()
+                else ""
             )
         )
 
@@ -362,10 +418,10 @@ class KonvolusyonSekmesi(ttk.Frame):
         for n, deger in zip(y.indisler, y.degerler, strict=False):
             if np.iscomplexobj(deger):
                 karmasik = complex(deger)
-                metin = f"{karmasik.real:.4g}{karmasik.imag:+.4g}j"
+                metin = f"{karmasik.real:.10g}{karmasik.imag:+.10g}j"
                 anahtar = float(abs(karmasik))
             else:
-                metin = f"{float(deger):.6g}"
+                metin = f"{float(deger):.10g}"
                 anahtar = float(deger)
             self._satirlar.append((int(n), metin, anahtar))
         self._sirala("n")
@@ -399,7 +455,8 @@ class KonvolusyonSekmesi(ttk.Frame):
     # Eylemler
     # ------------------------------------------------------------------
     def temizle(self) -> None:
-        """Girişleri, grafikleri ve sonuçları sıfırlar."""
+        """Girişleri, grafikleri ve sonuçları sıfırlar; süren hesabı bırakır."""
+        self._iptal_et()
         self.x_panel.temizle()
         self.h_panel.temizle()
         self._son_x = self._son_h = self._son_y = None
@@ -412,15 +469,10 @@ class KonvolusyonSekmesi(ttk.Frame):
         self.durum.set(M["durum_hazir"])
 
     def x_h_degistir(self) -> None:
-        """x ve h sinyallerinin rollerini değiştirir."""
-        try:
-            x = self.x_panel.sinyal_uret()
-            h = self.h_panel.sinyal_uret()
-        except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
-            return
-        self.x_panel.set_metin(sinyal_metni(h), h.baslangic)
-        self.h_panel.set_metin(sinyal_metni(x), x.baslangic)
+        """x ve h sinyallerinin rollerini değiştirir (kaynak türü korunur)."""
+        x_durumu, h_durumu = self.x_panel.durum_al(), self.h_panel.durum_al()
+        self.x_panel.durum_yukle(h_durumu)
+        self.h_panel.durum_yukle(x_durumu)
         self._onizleme()
 
     def ornek_yukle(self, ad: str) -> None:
@@ -443,12 +495,12 @@ class KonvolusyonSekmesi(ttk.Frame):
             self._son_dizin = Path(yol).parent
 
     def oturum_kaydet(self) -> None:
-        """x, h ve varsa y sinyalini JSON oturumu olarak kaydeder."""
+        """x, h ve (bu girdilere aitse) y sinyalini JSON oturumu olarak kaydeder."""
         try:
             x = self.x_panel.sinyal_uret()
             h = self.h_panel.sinyal_uret()
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         yol = filedialog.asksaveasfilename(
             title=M["menu_oturum_kaydet"],
@@ -459,9 +511,10 @@ class KonvolusyonSekmesi(ttk.Frame):
         if not yol:
             return
         try:
-            oturum_json_yaz(x, h, self._son_y, yol)
+            y = self._son_y if self._sonuc_guncel_mi(x, h) else None
+            oturum_json_yaz(x, h, y, yol)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         self._guncelle_dizin(yol)
         self.durum.set(M["oturum_kaydedildi"].format(yol=yol))
@@ -478,7 +531,7 @@ class KonvolusyonSekmesi(ttk.Frame):
         try:
             veri = oturum_json_oku(yol)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         self.x_panel.set_metin(sinyal_metni(veri["x"]), veri["x"].baslangic)
         self.h_panel.set_metin(sinyal_metni(veri["h"]), veri["h"].baslangic)
@@ -487,7 +540,7 @@ class KonvolusyonSekmesi(ttk.Frame):
         try:
             self.hesapla_senkron()
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         self.durum.set(M["oturum_acildi"].format(yol=yol))
 
@@ -515,7 +568,7 @@ class KonvolusyonSekmesi(ttk.Frame):
         try:
             figur.savefig(yol, dpi=200)
         except OSError as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         self._guncelle_dizin(yol)
         self.durum.set(M["grafik_kaydedildi"].format(yol=yol))
@@ -541,7 +594,7 @@ class KonvolusyonSekmesi(ttk.Frame):
             else:
                 sinyal_csv_yaz(self._son_y, yol)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
         self._guncelle_dizin(yol)
         self.durum.set(M["sonuc_kaydedildi"].format(yol=yol))
@@ -552,17 +605,8 @@ class KonvolusyonSekmesi(ttk.Frame):
     def tema_ayarla(self, tema: str) -> None:
         """Grafik panellerini yeni temayla yeniden çizer."""
         self._tema = tema
-        for grafik, sinyal in (
-            (self.g_x, self._son_x),
-            (self.g_h, self._son_h),
-            (self.g_y, self._son_y),
-        ):
+        for grafik in (self.g_x, self.g_h, self.g_y):
             grafik.tema_ayarla(tema)
-            if sinyal is not None:
-                grafik.ciz(sinyal, isaretle_maks=grafik is self.g_y)
-        if self._son_y is None:
-            self._onizleme()
-        # Palet, dışa aktarılan figürde de kullanılır.
 
     def destroy(self) -> None:  # noqa: D401 - Tk yaşam döngüsü
         self._yok_edildi = True

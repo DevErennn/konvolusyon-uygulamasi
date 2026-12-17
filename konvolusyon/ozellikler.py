@@ -120,9 +120,15 @@ def maksimum_fark(a: Sinyal, b: Sinyal) -> tuple[float, dict[str, Any]]:
 
 
 def _sonuc(a: Sinyal, b: Sinyal, tolerans: float) -> DogrulamaSonucu:
+    """Farkı, sinyal genliğine göre ölçeklenen toleransla değerlendirir.
+
+    Yuvarlama hatası genlikle orantılı büyür; mutlak tolerans, büyük genlikli
+    sinyallerde doğru özellikleri yanlışlıkla "kaldı" gösterirdi.
+    """
     fark, ayrinti = maksimum_fark(a, b)
-    ayrinti["tolerans"] = tolerans
-    return DogrulamaSonucu(bool(fark <= tolerans), fark, ayrinti)
+    olcek = max(1.0, float(np.max(np.abs(a.degerler))), float(np.max(np.abs(b.degerler))))
+    ayrinti["tolerans"] = tolerans * olcek
+    return DogrulamaSonucu(bool(fark <= tolerans * olcek), fark, ayrinti)
 
 
 def degisme(x: Sinyal, h: Sinyal, tolerans: float = VARSAYILAN_TOLERANS) -> DogrulamaSonucu:
@@ -244,8 +250,9 @@ def enerji_young(
     """Young eşitsizliği ile enerji sınırını doğrular.
 
     ``||y||_2 <= ||x||_1 * ||h||_2`` ve simetriği kontrol edilir. Eşitsizlik
-    sağlanıyorsa ``gecti`` doğrudur; ``maksimum_fark`` sınırın ne kadar
-    altında kalındığını (pozitif) veya aşıldığını (negatif) gösterir.
+    sağlanıyorsa ``gecti`` doğrudur. ``maksimum_fark`` sınırın aşıldığı
+    miktardır (``max(0, ||y||_2 - sınır)``); eşitsizlik sağlanıyorsa 0 olur.
+    Sınır değerleri ``ayrinti`` sözlüğünde verilir.
     """
     y = _konv(x, h)
     y_norm = float(np.sqrt(y.enerji))
@@ -260,7 +267,9 @@ def enerji_young(
         "y_l2": y_norm,
         "sinir_l1_l2": sinir1,
         "sinir_l1_l2_simetrik": sinir2,
-        "asildi": bool(y_norm > min(sinir1, sinir2) + tolerans),
+        "asildi": bool(
+            y_norm > min(sinir1, sinir2) + tolerans * max(1.0, y_norm)
+        ),
     }
     return DogrulamaSonucu(not ayrinti["asildi"], pay, ayrinti)
 

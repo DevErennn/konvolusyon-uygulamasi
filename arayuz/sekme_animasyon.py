@@ -18,7 +18,8 @@ from konvolusyon.sinyal import Sinyal
 
 from .grafik_panelleri import GrafikPaneli, eksen_bicimlendir, stem_ciz
 from .metinler import METINLER as M
-from .ortak import SinyalSaglayici, kisa_sayi
+from .ortak import SinyalSaglayici, ayni_sinyal, kisa_sayi
+from .temalar import metin_kutusu_renklendir
 
 MAKS_ANIMASYON_ORNEK = 2000
 """Animasyon için sinyal başına izin verilen en fazla örnek sayısı."""
@@ -105,8 +106,8 @@ class AnimasyonSekmesi(ttk.Frame):
             kontrol,
             from_=MIN_HIZ_MS,
             to=MAKS_HIZ_MS,
-            value=VARSAYILAN_HIZ_MS,
-            command=self._hiz_degisti,
+            value=MIN_HIZ_MS + MAKS_HIZ_MS - VARSAYILAN_HIZ_MS,
+            command=self._hiz_degisti,  # sağa çekmek hızlandırır
             length=110,
         )
         self._hiz_olcegi.pack(side="left")
@@ -137,6 +138,7 @@ class AnimasyonSekmesi(ttk.Frame):
         dokum.columnconfigure(0, weight=1)
         self._dokum = tk.Text(dokum, height=3, wrap="word", state="disabled")
         self._dokum.grid(row=0, column=0, sticky="ew")
+        metin_kutusu_renklendir(self._dokum, self._tema)
 
         self._grafik.bosalt(M["anim_veri_yok"])
 
@@ -145,6 +147,7 @@ class AnimasyonSekmesi(ttk.Frame):
     # ------------------------------------------------------------------
     def yenile(self) -> None:
         """Ana sekmedeki x ve h sinyallerini alıp animasyonu sıfırlar."""
+        self.durdur()
         try:
             x, h = self._saglayici()
         except KonvolusyonHatasi as exc:
@@ -160,8 +163,7 @@ class AnimasyonSekmesi(ttk.Frame):
         self._x, self._h = x, h
         self._y = konvolusyon(x, h, "vektor")
         self._adim = 0
-        self._oynatiliyor = False
-        self._oynat_dugme.configure(text=M["anim_oynat"])
+        self._n_degiskeni.set(str(self._y.baslangic))
         self._n_kutusu.configure(from_=int(self._y.baslangic), to=int(self._y.bitis))
         self._bilgi.set(
             M["anim_bilgi"].format(
@@ -273,7 +275,7 @@ class AnimasyonSekmesi(ttk.Frame):
 
     def _hiz_degisti(self, deger: str) -> None:
         try:
-            self._hiz = int(float(deger))
+            self._hiz = MIN_HIZ_MS + MAKS_HIZ_MS - int(float(deger))
         except (TypeError, ValueError):
             self._hiz = VARSAYILAN_HIZ_MS
 
@@ -318,7 +320,7 @@ class AnimasyonSekmesi(ttk.Frame):
         eksen_x.plot([], [], color=renk["x"], marker="o", label="x[k]")
         eksen_x.plot([], [], color=renk["h"], marker="s", label="h[n−k]")
         eksen_x.legend(
-            loc="upper right", fontsize=7, frameon=False, labelcolor=renk["on"]
+            loc="best", fontsize=7, frameon=False, labelcolor=renk["on"]
         )
         if x_karmasik or h_karmasik:
             eksen_x.text(
@@ -524,11 +526,20 @@ class AnimasyonSekmesi(ttk.Frame):
         """Paneli yeni temayla yeniden çizer."""
         self._tema = tema
         self._grafik.tema_ayarla(tema)
+        metin_kutusu_renklendir(self._dokum, tema)
+        if self._y is None:
+            self._grafik.bosalt(M["anim_veri_yok"])
         self._ciz()
 
     def etkinles(self) -> None:
-        """Sekme görünür olduğunda sinyalleri tazeler."""
-        self.yenile()
+        """Sekme görünür olduğunda, girdi değiştiyse sinyalleri tazeler."""
+        try:
+            x, h = self._saglayici()
+        except KonvolusyonHatasi:
+            self.yenile()
+            return
+        if not (ayni_sinyal(x, self._x) and ayni_sinyal(h, self._h)):
+            self.yenile()
 
     def durdur(self) -> None:
         """Zamanlayıcıyı ve tablo penceresini kapatır."""

@@ -22,6 +22,7 @@ from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 from konvolusyon.sinyal import Sinyal  # noqa: E402
 
+from .ortak import kisa_sayi  # noqa: E402
 from .temalar import palet  # noqa: E402
 
 _STEM_ESIGI = 1500
@@ -61,6 +62,9 @@ def eksen_bicimlendir(
         eksen.set_title(baslik, color=renk["on"], fontsize=9, fontweight="bold")
     if xlabel is not None:
         eksen.set_xlabel(xlabel, color=renk["on"], fontsize=8)
+    if xlabel in ("n", "k"):
+        # Ayrık zaman indeksi tamsayıdır; 0,25 gibi ara işaretler yanıltıcıdır.
+        eksen.xaxis.set_major_locator(MaxNLocator(integer=True))
     if ylabel is not None:
         eksen.set_ylabel(ylabel, color=renk["on"], fontsize=8)
 
@@ -88,6 +92,7 @@ class SinyalGrafigi(ttk.Frame):
         self.renk_anahtari = renk_anahtari
         self._tema = tema
         self._son: Sinyal | None = None
+        self._son_isaret = False
         self.figur = Figure(figsize=(genislik, yukseklik), dpi=100, tight_layout=True)
         self.eksen = self.figur.add_subplot(111)
         self.canvas = FigureCanvasTkAgg(self.figur, master=self)
@@ -104,10 +109,10 @@ class SinyalGrafigi(ttk.Frame):
     def tema_ayarla(self, tema: str) -> None:
         """Temayı değiştirir ve son grafiği yeniden çizer."""
         self._tema = tema
-        self.ciz(self._son)
+        self.ciz(self._son, isaretle_maks=self._son_isaret)
 
     def temizle(self) -> None:
-        """Grafiği boşaltır."""
+        """Grafiği boşaltır ve son sinyali unutur."""
         self.ciz(None)
 
     def ciz(
@@ -123,6 +128,8 @@ class SinyalGrafigi(ttk.Frame):
             baslik: Eksen başlığı (verilmezse panel başlığı kullanılır).
             isaretle_maks: En büyük genliği işaretle ve etiketle.
         """
+        self._son = sinyal
+        self._son_isaret = isaretle_maks
         renk = palet(self._tema)
         eksen = self.eksen
         eksen.clear()
@@ -149,27 +156,10 @@ class SinyalGrafigi(ttk.Frame):
             self.canvas.draw_idle()
             return
 
-        self._son = sinyal
         degerler, karmasik = _gorunen_degerler(sinyal)
         indisler = sinyal.indisler
         ana_renk = renk[self.renk_anahtari]
-        if indisler.size <= _STEM_ESIGI:
-            eksen.stem(
-                indisler,
-                degerler,
-                linefmt="-",
-                markerfmt="o",
-                basefmt=" ",
-                bottom=0.0,
-            )
-            for cizgi in eksen.get_lines():
-                cizgi.set_color(ana_renk)
-                if cizgi.get_marker() == "o":
-                    cizgi.set_markerfacecolor(ana_renk)
-                    cizgi.set_markeredgecolor(ana_renk)
-                    cizgi.set_markersize(4)
-        else:
-            eksen.plot(indisler, degerler, color=ana_renk, linewidth=1.0)
+        stem_ciz(eksen, indisler, degerler, ana_renk, boyut=4)
 
         if isaretle_maks and degerler.size:
             konum = int(np.argmax(np.abs(degerler)))
@@ -180,13 +170,16 @@ class SinyalGrafigi(ttk.Frame):
                 color=renk["vurgu"],
                 markersize=7,
             )
+            # Etiket çizim alanının dışına, sağ üst köşenin üstüne yazılır;
+            # içeride tepe noktasının veya diğer örneklerin üstüne binebiliyordu.
             eksen.text(
-                0.02,
-                0.93,
-                f"maks={degerler[konum]:.4g} (n={int(indisler[konum])})",
+                1.0,
+                1.01,
+                f"{'maks Re' if karmasik else 'maks'}={kisa_sayi(degerler[konum])} "
+                f"(n={int(indisler[konum])})",
                 transform=eksen.transAxes,
-                ha="left",
-                va="top",
+                ha="right",
+                va="bottom",
                 color=renk["vurgu"],
                 fontsize=8,
             )
@@ -196,11 +189,11 @@ class SinyalGrafigi(ttk.Frame):
 
         if karmasik:
             eksen.text(
-                0.02,
+                0.98,
                 0.97,
                 "(gerçek kısım)",
                 transform=eksen.transAxes,
-                ha="left",
+                ha="right",
                 va="top",
                 color=renk["soluk"],
                 fontsize=8,
@@ -213,9 +206,11 @@ def stem_ciz(
     indisler: np.ndarray,
     degerler: np.ndarray,
     renk: str,
-    esik: int = 1500,
+    esik: int = _STEM_ESIGI,
     cizgi: str = "-",
     isaret: str = "o",
+    boyut: float = 6,
+    bos: bool = False,
 ) -> None:
     """Tek renkli bir stem çizer; çok uzun dizilerde çizgiye düşer.
 
@@ -227,6 +222,9 @@ def stem_ciz(
         esik: Bu uzunluğun üzerinde ``plot`` kullanılır.
         cizgi: Stem çizgi biçimi.
         isaret: İşaretçi biçimi.
+        boyut: İşaretçi boyutu (punto).
+        bos: İşaretçinin içi boş çizilsin mi? Aynı anlarda örneği olan
+            sinyaller üst üste bindiğinde alttaki görünür kalır.
     """
     if indisler.size == 0:
         return
@@ -237,7 +235,8 @@ def stem_ciz(
         indisler, degerler, linefmt=cizgi, markerfmt=isaret, basefmt=" "
     )
     konteyner.markerline.set_color(renk)
-    konteyner.markerline.set_markerfacecolor(renk)
+    konteyner.markerline.set_markersize(boyut)
+    konteyner.markerline.set_markerfacecolor("none" if bos else renk)
     konteyner.markerline.set_markeredgecolor(renk)
     konteyner.stemlines.set_color(renk)
 
@@ -348,18 +347,7 @@ def birlesik_figur(
             )
             continue
         degerler, _ = _gorunen_degerler(sinyal)
-        eksen.stem(
-            sinyal.indisler,
-            degerler,
-            linefmt="-",
-            markerfmt="o",
-            basefmt=" ",
-        )
-        for cizgi in eksen.get_lines():
-            cizgi.set_color(renk[anahtar])
-            if cizgi.get_marker() == "o":
-                cizgi.set_markerfacecolor(renk[anahtar])
-                cizgi.set_markeredgecolor(renk[anahtar])
-                cizgi.set_markersize(4)
+        stem_ciz(eksen, sinyal.indisler, degerler, renk[anahtar], boyut=4)
+        eksen.xaxis.set_major_locator(MaxNLocator(integer=True))
     figur.suptitle(baslik, color=renk["on"], fontsize=12, fontweight="bold")
     return figur

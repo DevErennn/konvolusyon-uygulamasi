@@ -1,9 +1,12 @@
 """Çapraz ve öz korelasyon.
 
-``r_xy[n] = Σ_k x[k] y[k-n]`` tanımı, ``y`` sinyalinin zamanda ters
-çevrilmişiyle konvolüsyon olarak hesaplanır:
+``r_xy[n] = Σ_k x[k] y*[k-n]`` tanımı, ``y`` sinyalinin zamanda ters
+çevrilmiş eşleniğiyle konvolüsyon olarak hesaplanır:
 
-``r_xy = x * y[-n]``.
+``r_xy = x * y*[-n]``.
+
+Gerçek değerli sinyallerde eşlenik etkisizdir; karmaşık sinyallerde
+``r_xx[0]`` değerinin enerjiye eşit olmasını sağlar.
 
 Bu modül Tkinter/Matplotlib'den bağımsızdır.
 """
@@ -25,7 +28,7 @@ def capraz_korelasyon(x: Sinyal, y: Sinyal) -> Sinyal:
         y: İkinci sinyal.
 
     Returns:
-        ``r_xy[n] = Σ x[k] y[k-n]`` korelasyon sinyali. Başlangıç indeksi
+        ``r_xy[n] = Σ x[k] y*[k-n]`` korelasyon sinyali. Başlangıç indeksi
         ``x.baslangic - y.bitis``, uzunluğu ``N + M - 1`` olur.
 
     Example:
@@ -35,7 +38,9 @@ def capraz_korelasyon(x: Sinyal, y: Sinyal) -> Sinyal:
     """
     if not isinstance(x, Sinyal) or not isinstance(y, Sinyal):
         raise GecersizSinyalHatasi("Korelasyon girdileri Sinyal olmalı.")
-    return konvolusyon(x, y.ters_cevir(), "vektor")
+    ters = y.ters_cevir()
+    eslenik = Sinyal(np.conj(ters.degerler), ters.baslangic, ters.ad)
+    return konvolusyon(x, eslenik, "vektor")
 
 
 def oz_korelasyon(x: Sinyal) -> Sinyal:
@@ -52,10 +57,10 @@ def oz_korelasyon(x: Sinyal) -> Sinyal:
 
 
 def normalize_korelasyon(r: Sinyal) -> Sinyal:
-    """Korelasyonu sıfır gecikmedeki en büyük genliğe göre ölçekler.
+    """Korelasyonu en büyük mutlak değeri 1 olacak biçimde ölçekler.
 
-    Öz korelasyonda ``r[0]`` enerji olduğundan sonuç ``[-1, 1]`` aralığına
-    yaklaşır. Sıfır sinyalde bölme yapılmaz; sinyal olduğu gibi döner.
+    Öz korelasyonda en büyük değer ``r[0]`` (enerji) olduğundan ``r[0] = 1``
+    olur. Sıfır sinyalde bölme yapılmaz; sinyal olduğu gibi döner.
     """
     if not isinstance(r, Sinyal):
         raise GecersizSinyalHatasi("Normalize edilecek girdi Sinyal olmalı.")

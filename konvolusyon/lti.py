@@ -205,6 +205,38 @@ def grup_gecikmesi(omega: np.ndarray, H: np.ndarray) -> np.ndarray:
     return np.where(np.abs(H) > _SIFIR_TOLERANSI, gecikme, np.nan)
 
 
+def grup_gecikmesi_tam(h: Sinyal, omega: np.ndarray) -> np.ndarray:
+    """Grup gecikmesini türev almadan, dürtü yanıtından hesaplar.
+
+    ``τ(ω) = Re{ DTFT(n·h[n]) / DTFT(h[n]) }`` özdeşliği kullanılır. Sayısal
+    türevin aksine, genliğin sıfırlandığı frekanslardaki ``π`` faz sıçramaları
+    sahte tepeler üretmez; bu frekanslarda gecikme tanımsızdır (``NaN``).
+
+    Example:
+        >>> w = np.array([0.0, 0.5, 1.0])
+        >>> grup_gecikmesi_tam(Sinyal([1.0, 1.0, 1.0]), w).round(9).tolist()
+        [1.0, 1.0, 1.0]
+    """
+    _sinyal_kontrol(h)
+    omega = np.asarray(omega, dtype=float)
+    if omega.ndim != 1 or omega.size == 0:
+        raise GecersizSinyalHatasi("Grup gecikmesi için boş olmayan 1B frekans dizisi gerekli.")
+    H = np.zeros(omega.size, dtype=complex)
+    turev = np.zeros(omega.size, dtype=complex)
+    adim = 512
+    for bas in range(0, h.uzunluk, adim):
+        parca = h.degerler[bas : bas + adim]
+        indis = h.indisler[bas : bas + adim]
+        cekirdek = np.exp(-1j * np.outer(omega, indis))
+        H += cekirdek @ parca
+        turev += cekirdek @ (parca * indis)
+    genlik = np.abs(H)
+    gecerli = genlik > 1e-9 * max(float(np.max(genlik)), _SIFIR_TOLERANSI)
+    sonuc = np.full(omega.size, np.nan)
+    sonuc[gecerli] = np.real(turev[gecerli] / H[gecerli])
+    return sonuc
+
+
 def dc_kazanci(h: Sinyal) -> complex:
     """DC kazancı ``H(1) = Σ h[n]``."""
     _sinyal_kontrol(h)

@@ -11,6 +11,7 @@ fonksiyonlarıyla yeniden hesaplanır; elle girilmiş sonuç yoktur.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,108 @@ RENK = {
     "on": "#222222",
 }
 _ARKA_PLAN = "#FFFFFF"
+
+PERFORMANS_UZUNLUKLARI = [16, 32, 64, 128, 256, 512, 1024]
+PERFORMANS_DOSYASI = CIKTI / "performans_olcumu.json"
+"""Tablo 8.1 ve Şekil 8.1 aynı ölçümden üretilsin diye ölçüm burada saklanır."""
+
+YONTEM_ETIKETLERI = {
+    "dogrudan": "doğrudan",
+    "vektor": "vektörleştirilmiş",
+    "toeplitz": "Toeplitz",
+    "dairesel": "dairesel",
+    "fft": "FFT",
+}
+
+SINUS_M = 10
+SINUS_N = 80
+SINUS_FREKANSLARI = (0.02, 0.20)
+
+
+def ozellik_sinyalleri() -> tuple[Sinyal, Sinyal, Sinyal]:
+    """Bölüm 7'de kullanılan, başlangıçları farklı üç rastgele sinyal (tohum 42)."""
+    rng = np.random.default_rng(42)
+    return (
+        Sinyal(rng.normal(size=16), -3, "x"),
+        Sinyal(rng.normal(size=8), 2, "h"),
+        Sinyal(rng.normal(size=8), 0, "g"),
+    )
+
+
+def sinus_genlik_oranlari() -> dict[str, tuple[float, float]]:
+    """10 örnekli hareketli ortalamanın ölçülen ve kuramsal genlik oranları.
+
+    Oran, pencerenin tamamen sinyal içinde kaldığı kalıcı bölgede
+    (``M-1 ≤ n ≤ N-1``) ölçülen tepe çıkışın ``M·max|x|``'e bölümüdür.
+    Kuramsal değer ``|sin(πfM) / (M sin(πf))|``'dir.
+    """
+    h = dikdortgen(0, SINUS_M)
+    sonuc: dict[str, tuple[float, float]] = {}
+    for f in SINUS_FREKANSLARI:
+        x = sinus(frekans=f, uzunluk=SINUS_N)
+        y = konvolusyon(x, h, "vektor")
+        kalici = y.degerler[SINUS_M - 1 : SINUS_N]
+        olculen = float(np.max(np.abs(kalici)) / (SINUS_M * np.max(np.abs(x.degerler))))
+        kuramsal = float(abs(np.sin(np.pi * f * SINUS_M) / (SINUS_M * np.sin(np.pi * f))))
+        sonuc[f"{f:.2f}"] = (olculen, kuramsal)
+    return sonuc
+
+
+def performans_ozeti(satirlar: list[dict[str, Any]]) -> dict[str, Any]:
+    """Ölçümden rapor metni için yorum çıkarır (elle yazılmış sayı yoktur).
+
+    Returns:
+        ``en_hizli`` (uzunluk → yöntem), ``fft_esik`` (FFT'nin bu uzunluktan
+        itibaren tüm büyük uzunluklarda en hızlı olduğu ilk uzunluk; yoksa
+        ``None``) ve en büyük uzunlukta doğrudan/FFT süre oranı.
+    """
+    uzunluklar = sorted({int(s["n"]) for s in satirlar})
+    sure = {(int(s["n"]), str(s["yontem"])): float(s["medyan_ms"]) for s in satirlar}
+    yontemler = sorted({str(s["yontem"]) for s in satirlar})
+    en_hizli: dict[int, str] = {}
+    for n in uzunluklar:
+        en_hizli[n] = min(yontemler, key=lambda yontem: sure[(n, yontem)])  # noqa: B023
+    fft_esik = None
+    for i, n in enumerate(uzunluklar):
+        if all(en_hizli[m] == "fft" for m in uzunluklar[i:]):
+            fft_esik = n
+            break
+    son = uzunluklar[-1]
+    return {
+        "uzunluklar": uzunluklar,
+        "en_hizli": en_hizli,
+        "fft_esik": fft_esik,
+        "son": son,
+        "dogrudan_fft_orani": sure[(son, "dogrudan")] / sure[(son, "fft")],
+        "vektor_fft_orani": sure[(son, "vektor")] / sure[(son, "fft")],
+        "dogrudan_buyume": sure[(son, "dogrudan")] / sure[(son // 2, "dogrudan")],
+    }
+
+
+def performans_yukle() -> list[dict[str, Any]]:
+    """Saklanan ölçümü okur; yoksa yeni ölçüm yapıp saklar."""
+    if PERFORMANS_DOSYASI.exists():
+        return list(json.loads(PERFORMANS_DOSYASI.read_text(encoding="utf-8")))
+    from konvolusyon.performans import tarama
+
+    satirlar = tarama(PERFORMANS_UZUNLUKLARI, tekrar=5, tohum=7)
+    CIKTI.mkdir(parents=True, exist_ok=True)
+    PERFORMANS_DOSYASI.write_text(
+        json.dumps(satirlar, ensure_ascii=False, indent=1, default=float),
+        encoding="utf-8",
+    )
+    return satirlar
+
+
+def lti_sistemleri() -> dict[str, tuple[Sinyal, bool]]:
+    """Bölüm 6'daki sistemler: ``(h, kesik_mi)``. Kesik diziler sonsuz bir
+    tanımın pencereyle kesilmiş hâlidir; analizde kesme uyarısı denetlenir."""
+    return {
+        "hareketli_ortalama": (Sinyal(np.ones(5) / 5.0, 0, "h"), False),
+        "iir": (ustel(0.8, 0, 40), True),
+        "iir_kisa": (ustel(0.8, 0, 20), True),
+        "fark_alici": (Sinyal([1.0, -1.0], 0, "h"), False),
+    }
 
 
 def _stil() -> None:
@@ -163,7 +266,8 @@ def _ornek_ustel() -> tuple[Path, dict[str, Sinyal], dict[str, np.ndarray]]:
     kapali: dict[str, np.ndarray] = {}
     for eksen, a in zip(eksenler, (0.5, 0.9), strict=False):
         x = ustel(a, 0, 40)
-        h = birim_basamak(0, 0, 12)
+        # u[n] de 40 örnek: 0 ≤ n ≤ 39 aralığında kesme sonucu etkilemez.
+        h = birim_basamak(0, 0, 40)
         y = konvolusyon(x, h, "vektor")
         n = y.indisler[:40]
         beklenen = (1.0 - a ** (n + 1)) / (1.0 - a)
@@ -179,16 +283,23 @@ def _ornek_ustel() -> tuple[Path, dict[str, Sinyal], dict[str, np.ndarray]]:
     return _kaydet(fig, "sekil_ornek_ustel.png"), sonuclar, kapali
 
 
-def _ornek_sinus() -> tuple[Path, dict[str, float]]:
-    h = dikdortgen(0, 10)
+def _ornek_sinus() -> tuple[Path, dict[str, tuple[float, float]]]:
+    h = dikdortgen(0, SINUS_M)
     fig, eksenler = plt.subplots(2, 1, figsize=(7.2, 5.0), constrained_layout=True)
-    genlikler: dict[str, float] = {}
-    for f, renk in ((0.02, RENK["x"]), (0.20, RENK["h"])):
-        x = sinus(frekans=f, uzunluk=80)
+    oranlar = sinus_genlik_oranlari()
+    for f, renk in zip(SINUS_FREKANSLARI, (RENK["x"], RENK["h"]), strict=True):
+        x = sinus(frekans=f, uzunluk=SINUS_N)
         y = konvolusyon(x, h, "vektor")
-        genlikler[f"{f:.2f}"] = float(np.max(np.abs(y.degerler)) / np.max(np.abs(x.degerler)))
-        eksenler[0].plot(y.indisler, y.degerler, color=renk, linewidth=1.1, label=f"f = {f}")
-    eksenler[0].set_title("Sinüs girişlerin 10 örnekli hareketli ortalama ile çıkışı")
+        eksenler[0].plot(
+            y.indisler, y.degerler / SINUS_M, ".-", color=renk, linewidth=0.9,
+            markersize=3, label=f"f = {f}",
+        )
+    for sinir in (SINUS_M - 1, SINUS_N - 1):
+        eksenler[0].axvline(sinir, color=RENK["gri"], linestyle=":", linewidth=0.9)
+    eksenler[0].set_title(
+        "Sinüs girişlerin 10 örnekli hareketli ortalama çıkışı (y/M); "
+        "noktalı çizgiler kalıcı bölgenin sınırı"
+    )
     eksenler[0].set_xlabel("n")
     eksenler[0].set_ylabel("y[n]")
     eksenler[0].legend()
@@ -197,14 +308,15 @@ def _ornek_sinus() -> tuple[Path, dict[str, float]]:
     frekanslar = np.linspace(0.0, 0.5, 501)
     kazanc = np.abs(np.sin(np.pi * frekanslar * 10) / (10 * np.sin(np.pi * frekanslar + 1e-15)))
     eksenler[1].plot(frekanslar, kazanc, color=RENK["gri"])
-    for f, renk in ((0.02, RENK["x"]), (0.20, RENK["h"])):
+    for f, renk in zip(SINUS_FREKANSLARI, (RENK["x"], RENK["h"]), strict=True):
         eksenler[1].axvline(f, color=renk, linestyle="--", linewidth=1.0)
-        eksenler[1].plot([f], [genlikler[f"{f:.2f}"]], "o", color=renk)
+        eksenler[1].plot([f], [oranlar[f"{f:.2f}"][0]], "o", color=renk, label=f"ölçülen, f = {f}")
+    eksenler[1].legend()
     eksenler[1].set_title("10 örnekli hareketli ortalamanın normalize genlik yanıtı")
     eksenler[1].set_xlabel("Normalize frekans (çevrim/örnek)")
     eksenler[1].set_ylabel("|H| / M")
     eksenler[1].grid(True)
-    return _kaydet(fig, "sekil_ornek_sinus.png"), genlikler
+    return _kaydet(fig, "sekil_ornek_sinus.png"), oranlar
 
 
 def _ornek_kaymis() -> tuple[Path, Sinyal]:
@@ -233,30 +345,45 @@ def _ornek_rastgele() -> tuple[Path, Sinyal]:
 
 
 def _ozellik_farklari() -> tuple[Path, list[tuple[str, Any]]]:
-    x = Sinyal([1.0, 2.0, 3.0], 0, "x")
-    h = Sinyal([0.5, 1.0, 0.5], 0, "h")
-    g = Sinyal([1.0, -1.0, 1.0], 0, "g")
+    x, h, g = ozellik_sinyalleri()
     sonuclar = hepsini_dogrula(x, h, g)
     fig, eksen = plt.subplots(figsize=(7.4, 4.2), constrained_layout=True)
-    adlar = [ad for ad, _ in sonuclar]
-    farklar = [max(sonuc.maksimum_fark, 1e-18) for _, sonuc in sonuclar]
-    eksen.barh(adlar[::-1], farklar[::-1], color=RENK["x"])
+    adlar = [ad for ad, _ in sonuclar][::-1]
+    farklar = [float(sonuc.maksimum_fark) for _, sonuc in sonuclar][::-1]
+    pozitif = [f for f in farklar if f > 0]
+    taban = min(pozitif) / 10 if pozitif else 1e-18
+    eksen.barh(adlar, [f if f > 0 else 0 for f in farklar], left=taban, color=RENK["x"])
+    for sira, (ad, fark) in enumerate(zip(adlar, farklar, strict=True)):
+        if fark == 0:
+            etiket = "sınır aşılmadı (eşitsizlik sağlandı)" if "eşitsizli" in ad else "0 (tam eşit)"
+            eksen.text(taban * 1.3, sira, etiket, va="center", fontsize=8, color=RENK["gri"])
+    eksen.axvline(1e-9, color=RENK["h"], linestyle="--", linewidth=1.0)
+    eksen.text(1e-9, len(adlar) - 0.4, " tolerans 1e-9", color=RENK["h"], fontsize=8, va="top")
     eksen.set_xscale("log")
+    eksen.set_xlim(taban, 1e-7)
     eksen.set_xlabel("Maksimum mutlak fark (log ölçek)")
-    eksen.set_title("11 cebirsel özelliğin doğrulama farkları")
+    eksen.set_title("11 cebirsel özelliğin doğrulama farkları (rastgele x, h, g; tohum 42)")
     eksen.grid(True, axis="x")
     return _kaydet(fig, "sekil_ozellik_fark.png"), sonuclar
 
 
 def _ozellik_karsilastirma() -> Path:
-    x = Sinyal([1.0, 2.0, 3.0], 0, "x")
-    h = Sinyal([0.5, 1.0, 0.5], 0, "h")
-    g = Sinyal([1.0, -1.0, 1.0], 0, "g")
-    sol = konvolusyon(x, konvolusyon(h, g), "vektor")
-    sag = konvolusyon(konvolusyon(x, h), g, "vektor")
+    from konvolusyon.ozellikler import _konv
+
+    x, h, g = ozellik_sinyalleri()
+    # Tablo 7.1 ile aynı sayıyı göstermek için doğrulama modülünün kullandığı
+    # hesap sırası ve yöntemi aynen kullanılır.
+    sag = _konv(_konv(x, h), g)
+    sol = _konv(x, _konv(h, g))
     fig, eksenler = plt.subplots(2, 1, figsize=(7.2, 4.6), constrained_layout=True)
     _stem(eksenler[0], sol, sol.baslangic, RENK["x"], "x * (h * g)")
-    _stem(eksenler[0], sag, sag.baslangic, RENK["y"], "(x * h) * g")
+    # İkinci taraf yalnız içi boş büyük halkalarla çizilir; iki seri tam
+    # çakıştığından aksi hâlde biri diğerinin altında kalıp görünmezdi.
+    eksenler[0].plot(
+        sag.indisler, np.real(sag.degerler), "o", markersize=9,
+        markerfacecolor="none", markeredgecolor=RENK["y"], markeredgewidth=1.4,
+        label="(x * h) * g",
+    )
     eksenler[0].set_title("Birleşme özelliği: iki taraf üst üste")
     eksenler[0].set_xlabel("n")
     eksenler[0].legend()
@@ -273,8 +400,10 @@ def _ozellik_karsilastirma() -> Path:
 # ----------------------------------------------------------------------
 # LTI analizi
 # ----------------------------------------------------------------------
-def _lti_figur(ad: str, h: Sinyal, baslik: str) -> tuple[Path, dict[str, object]]:
-    ozet = lti_analizi(h)
+def _lti_figur(
+    ad: str, h: Sinyal, baslik: str, kesik: bool = False
+) -> tuple[Path, dict[str, object]]:
+    ozet = lti_analizi(h, ifade_kaynakli=kesik)
     omega, H = dtft(h, nokta=1025)
     s = basamak_yaniti(h)
     fig, eksenler = plt.subplots(2, 2, figsize=(7.6, 5.2), constrained_layout=True)
@@ -284,7 +413,7 @@ def _lti_figur(ad: str, h: Sinyal, baslik: str) -> tuple[Path, dict[str, object]
     eksenler[0, 1].set_title("Basamak yanıtı s[n] = h * u")
     genlik = 20 * np.log10(np.maximum(np.abs(H), 1e-12))
     eksenler[1, 0].plot(omega, genlik, color=RENK["x"], linewidth=1.2)
-    eksenler[1, 0].set_title(f"|H(e^jω)| (dB) · {filtre_turu(h)}")
+    eksenler[1, 0].set_title(rf"$|H(e^{{j\omega}})|$ (dB) · {filtre_turu(h)}")
     eksenler[1, 0].set_xlabel("ω (rad/örnek)")
     eksenler[1, 0].grid(True)
     eksenler[1, 1].plot(omega, np.unwrap(np.angle(H)), color=RENK["vurgu"], linewidth=1.2)
@@ -302,8 +431,8 @@ def _lti_giris_cikis() -> Path:
     x = Sinyal(np.sin(2 * np.pi * 0.02 * n) + 0.35 * np.sin(2 * np.pi * 0.25 * n), 0, "x")
     y = konvolusyon(x, h, "vektor")
     fig, eksen = plt.subplots(figsize=(7.4, 3.4), constrained_layout=True)
-    eksen.plot(x.indisler, x.degerler, color=RENK["x"], linewidth=1.0, label="giriş x[n]")
-    eksen.plot(y.indisler, y.degerler, color=RENK["y"], linewidth=1.4, label="çıkış y[n]")
+    eksen.plot(x.indisler, x.degerler, ".-", color=RENK["x"], linewidth=0.8, markersize=3, label="giriş x[n]")
+    eksen.plot(y.indisler, y.degerler, ".-", color=RENK["y"], linewidth=1.2, markersize=3, label="çıkış y[n]")
     eksen.set_title("Hareketli ortalama sisteminin giriş-çıkış benzetimi")
     eksen.set_xlabel("n")
     eksen.set_ylabel("Genlik")
@@ -313,33 +442,39 @@ def _lti_giris_cikis() -> Path:
 
 
 def _lti_figurleri() -> dict[str, dict[str, object]]:
-    return {
+    sistemler = lti_sistemleri()
+    ozetler = {
         "hareketli_ortalama": _lti_figur(
             "sekil_lti_hareketli_ortalama.png",
-            Sinyal(np.ones(5) / 5.0, 0, "h"),
+            sistemler["hareketli_ortalama"][0],
             "5 örnekli hareketli ortalama (FIR)",
         )[1],
         "iir": _lti_figur(
             "sekil_lti_iir.png",
-            ustel(0.8, 0, 40),
-            "0,8ⁿ u[n] kesik üstel (IIR yaklaşımı)",
+            sistemler["iir"][0],
+            "0,8ⁿ u[n], 40 örnekte kesilmiş (IIR yaklaşığı)",
+            kesik=True,
         )[1],
         "fark_alici": _lti_figur(
             "sekil_lti_fark_alici.png",
-            Sinyal([1.0, -1.0], 0, "h"),
+            sistemler["fark_alici"][0],
             "Birinci fark alıcı (yüksek geçiren)",
         )[1],
     }
+    h_kisa, kesik = sistemler["iir_kisa"]
+    ozetler["iir_kisa"] = lti_analizi(h_kisa, ifade_kaynakli=kesik)
+    return ozetler
 
 
 # ----------------------------------------------------------------------
 # Performans
 # ----------------------------------------------------------------------
-def _performans() -> tuple[Path, list[dict[str, Any]], float]:
-    from konvolusyon.performans import tarama
-
-    uzunluklar = [16, 32, 64, 128, 256, 512]
-    satirlar = tarama(uzunluklar, tekrar=5, tohum=7)
+def _performans() -> tuple[Path, list[dict[str, Any]], dict[str, Any]]:
+    if PERFORMANS_DOSYASI.exists():
+        PERFORMANS_DOSYASI.unlink()  # tam üretimde her zaman yeni ölçüm
+    satirlar = performans_yukle()
+    uzunluklar = sorted({int(s["n"]) for s in satirlar})
+    ozet = performans_ozeti(satirlar)
     yontemler = ("dogrudan", "vektor", "toeplitz", "dairesel", "fft")
     renkler = {
         "dogrudan": RENK["h"],
@@ -349,11 +484,10 @@ def _performans() -> tuple[Path, list[dict[str, Any]], float]:
         "fft": RENK["y"],
     }
     fig, eksen = plt.subplots(figsize=(7.2, 4.2), constrained_layout=True)
-    kesisim = float("nan")
     for yontem in yontemler:
         n = [int(s["n"]) for s in satirlar if s["yontem"] == yontem]
         t = [float(s["medyan_ms"]) for s in satirlar if s["yontem"] == yontem]
-        eksen.loglog(n, t, "o-", color=renkler[yontem], label=yontem, linewidth=1.2)
+        eksen.loglog(n, t, "o-", color=renkler[yontem], label=YONTEM_ETIKETLERI[yontem], linewidth=1.2)
     # Teorik kılavuz eğriler (veriye göre ölçeklenmiş)
     n_dizi = np.asarray(uzunluklar, dtype=float)
     ilk = next(s for s in satirlar if s["yontem"] == "vektor")
@@ -364,25 +498,18 @@ def _performans() -> tuple[Path, list[dict[str, Any]], float]:
     eksen.loglog(
         n_dizi, olcek_fft * n_dizi * np.log2(n_dizi), ":", color=RENK["gri"], label="O(L log L) kılavuz"
     )
-    fft = {
-        int(s["n"]): float(s["medyan_ms"]) for s in satirlar if s["yontem"] == "fft"
-    }
-    dogrudan = {
-        int(s["n"]): float(s["medyan_ms"]) for s in satirlar if s["yontem"] == "dogrudan"
-    }
-    for n_esik in uzunluklar[:-1]:
-        if fft[n_esik] < dogrudan[n_esik] and fft[n_esik * 2] >= dogrudan[n_esik * 2]:
-            kesisim = float(n_esik * 2)
-            break
-    if np.isnan(kesisim):
-        kesisim = float(uzunluklar[-1])
-    eksen.axvline(kesisim, color="#999999", linestyle="-.", linewidth=0.9)
+    if ozet["fft_esik"] is not None:
+        eksen.axvline(ozet["fft_esik"], color="#999999", linestyle="-.", linewidth=0.9)
+        eksen.text(
+            ozet["fft_esik"], eksen.get_ylim()[1], " FFT bu uzunluktan itibaren en hızlı",
+            fontsize=7.5, color="#555555", va="top",
+        )
     eksen.set_xlabel("Sinyal uzunluğu L = N = M")
     eksen.set_ylabel("Medyan süre (ms)")
     eksen.set_title("Konvolüsyon yöntemlerinin ölçülen süreleri (5 tekrar, log-log)")
     eksen.grid(True, which="both")
     eksen.legend(ncol=2)
-    return _kaydet(fig, "sekil_performans.png"), satirlar, kesisim
+    return _kaydet(fig, "sekil_performans.png"), satirlar, ozet
 
 
 # ----------------------------------------------------------------------
@@ -420,11 +547,20 @@ def _fark_denklemi() -> tuple[Path, Sinyal]:
     h = durtu_yaniti(b, a, 40)
     x = birim_basamak(0, 0, 40)
     y = fark_denklemi_coz(b, a, x)
+    konv = konvolusyon(h, x, "vektor")
+    fark = float(np.max(np.abs(konv.degerler[: y.uzunluk] - y.degerler)))
     fig, eksenler = plt.subplots(2, 1, figsize=(7.2, 4.6), constrained_layout=True)
     _stem(eksenler[0], h, 0, RENK["h"], "h[n]")
     eksenler[0].set_title("y[n] − 0,8y[n−1] = x[n] sisteminin dürtü yanıtı")
-    _stem(eksenler[1], y, 0, RENK["y"], "s[n]")
-    eksenler[1].set_title("Birim basamak girişine yanıt")
+    _stem(eksenler[1], y, 0, RENK["y"], "yineleme ile s[n]")
+    eksenler[1].plot(
+        konv.indisler[: y.uzunluk], konv.degerler[: y.uzunluk], "x", color=RENK["h"],
+        label="h * u (konvolüsyon)",
+    )
+    eksenler[1].legend()
+    eksenler[1].set_title(
+        f"Birim basamak yanıtı: yineleme ve konvolüsyon (maks |fark| = {fark:.2g})"
+    )
     eksenler[1].set_xlabel("n")
     return _kaydet(fig, "sekil_katman_c_fark.png"), h
 
@@ -595,7 +731,7 @@ def uret() -> dict[str, object]:
     bilgi["ozellik_karsilastirma"] = _ozellik_karsilastirma()
     bilgi["lti"] = _lti_figurleri()
     bilgi["lti_giris_cikis"] = _lti_giris_cikis()
-    bilgi["performans"], bilgi["performans_satir"], bilgi["kesisim"] = _performans()
+    bilgi["performans"], bilgi["performans_satir"], bilgi["performans_ozet"] = _performans()
     bilgi["bloklu"] = _bloklu()
     bilgi["fark"], bilgi["fark_h"] = _fark_denklemi()
     bilgi["baglanti"], bilgi["baglanti_sonuc"] = _baglanti()

@@ -56,6 +56,17 @@ def palet(tema: str) -> dict[str, str]:
     return TEMALAR.get(tema, TEMALAR[VARSAYILAN_TEMA])
 
 
+def metin_kutusu_renklendir(kutu: tk.Text, tema: str) -> None:
+    """Klasik Tk metin kutusunu (ttk stili almaz) temaya uydurur."""
+    renk = palet(tema)
+    kutu.configure(
+        background=renk["panel"],
+        foreground=renk["on"],
+        insertbackground=renk["on"],
+        highlightthickness=0,
+    )
+
+
 def _varsayilan_yazi_tipi() -> str:
     """Platformdan bağımsız olarak Tk'nin varsayılan yazı tipi ailesini verir."""
     try:
@@ -154,7 +165,26 @@ def stil_uygula(kok: tk.Misc, tema: str, yazi_boyutu: int) -> dict[str, Any]:
             foreground=[("readonly", renk["on"])],
         )
         stil.configure(
-            "TCheckbutton", background=renk["arka"], foreground=renk["on"]
+            "TCheckbutton",
+            background=renk["arka"],
+            foreground=renk["on"],
+            indicatorbackground=renk["panel"],
+            indicatorforeground=renk["on"],
+        )
+        stil.configure(
+            "TSpinbox",
+            fieldbackground=renk["panel"],
+            foreground=renk["on"],
+            background=renk["panel"],
+            arrowcolor=renk["on"],
+            bordercolor=renk["sinir"],
+            insertcolor=renk["on"],
+        )
+        stil.configure(
+            "Horizontal.TScale",
+            background=renk["panel"],
+            troughcolor=renk["sinir"],
+            bordercolor=renk["sinir"],
         )
         stil.configure(
             "TRadiobutton", background=renk["arka"], foreground=renk["on"]

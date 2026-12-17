@@ -120,7 +120,12 @@ def analitik_yakinlasma(
     Returns:
         ``maksimum_hata`` ve ``ortalama_hata`` anahtarlarını içeren sözlük.
     """
-    t, xd = ornekle(x, t0, t1, dt)
+    adim = (t1 - t0) / dt if dt > 0 else 0.0
+    if abs(adim - round(adim)) > 1e-6:
+        raise GecersizSinyalHatasi(
+            "Aralık, örnekleme adımının tam katı olmalı; aksi halde son adım eşit olmaz."
+        )
+    _, xd = ornekle(x, t0, t1, dt)
     _, hd = ornekle(h, t0, t1, dt)
     tc, y = surekli_konvolusyon(xd, hd, dt, t0=t0)
     beklenen = np.asarray(analitik(tc), dtype=float)

@@ -2,7 +2,8 @@
 
 Desteklenen biçimler:
 
-* **CSV/TXT:** İki sütun (``n``, ``deger``) veya tek sütun (yalnızca değer).
+* **CSV/TXT:** İki sütun (``n``, ``deger``), tek sütun (yalnızca değer) veya
+  ikiden çok değer içeren tek satır (``1 2 3 4``; yalnızca değerler).
   Başlık satırı isteğe bağlıdır; ``#`` ile başlayan satırlar yorum sayılır.
 * **JSON:** Tek sinyal (``{"baslangic": ..., "degerler": [...]}``) veya
   oturum (``{"x": {...}, "h": {...}, "y": {...}}``).
@@ -23,19 +24,13 @@ import numpy as np
 
 from .hatalar import DosyaHatasi, GecersizSinyalHatasi
 from .sinyal import Sinyal
+from .yardimci import MAKS_SINYAL_UZUNLUGU, sayi_metni
 
 SURUM = 1
 """Dosya biçimi sürümü."""
 
 _CSV_AYIRICI = ","
 _YORUM_ONEKI = "#"
-
-
-def _deger_metni(deger: complex | float | np.floating) -> str:
-    """Bir örneği CSV için okunabilir metne çevirir."""
-    if np.iscomplexobj(deger):
-        return f"{complex(deger).real:g}{complex(deger).imag:+g}j"
-    return f"{float(deger.real):g}"
 
 
 def _sayi_oku(metin: str) -> float | complex:
@@ -96,7 +91,7 @@ def _sozlukten_sinyal(sozluk: Any, varsayilan_ad: str = "sinyal") -> Sinyal:
         return Sinyal(degerler, int(baslangic), str(ad))
     except GecersizSinyalHatasi as exc:
         raise DosyaHatasi(f"JSON sinyal verisi geçersiz: {exc}") from exc
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise DosyaHatasi(f"JSON sinyal verisi okunamadı: {exc}") from exc
 
 
@@ -124,10 +119,10 @@ def sinyal_json_oku(yol: str | Path) -> Sinyal:
     """JSON dosyasından tek bir sinyal okur."""
     kaynak = Path(yol)
     try:
-        veri = json.loads(kaynak.read_text(encoding="utf-8"))
+        veri = json.loads(kaynak.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise DosyaHatasi(f"'{kaynak}' dosyası okunamadı: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise DosyaHatasi(f"'{kaynak}' geçerli JSON değil: {exc}") from exc
     return _sozlukten_sinyal(veri)
 
@@ -160,10 +155,10 @@ def oturum_json_oku(yol: str | Path) -> dict[str, Sinyal]:
     """Oturum JSON dosyasını okur; ``x``, ``h`` ve varsa ``y`` döndürür."""
     kaynak = Path(yol)
     try:
-        veri = json.loads(kaynak.read_text(encoding="utf-8"))
+        veri = json.loads(kaynak.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise DosyaHatasi(f"'{kaynak}' dosyası okunamadı: {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise DosyaHatasi(f"'{kaynak}' geçerli JSON değil: {exc}") from exc
     if not isinstance(veri, dict) or "x" not in veri or "h" not in veri:
         raise DosyaHatasi("Oturum dosyasında 'x' ve 'h' sinyalleri bulunmalı.")
@@ -188,7 +183,7 @@ def sinyal_csv_yaz(
             yazici = csv.writer(dosya, delimiter=ayirici)
             yazici.writerow(["n", "deger"])
             for n, deger in zip(sinyal.indisler, sinyal.degerler, strict=False):
-                yazici.writerow([int(n), _deger_metni(deger)])
+                yazici.writerow([int(n), sayi_metni(deger.item())])
     except OSError as exc:
         raise DosyaHatasi(f"'{hedef}' dosyasına yazılamadı: {exc}") from exc
     return hedef
@@ -216,7 +211,8 @@ def sinyal_csv_oku(
 
     İki sütun varsa ilk sütun zaman indeksi ``n``, ikincisi değer kabul edilir;
     indeksler ardışık değilse aradaki boşluklar sıfırla doldurulur. Tek sütun
-    varsa değerler ``baslangic`` indeksinden başlatılır.
+    varsa değerler ``baslangic`` indeksinden başlatılır. İkiden çok değer içeren
+    tek satırlık dosya değer listesi sayılır; çok satırda ikiden çok sütun hatadır.
 
     Args:
         yol: Okunacak dosya.
@@ -230,7 +226,8 @@ def sinyal_csv_oku(
     if not kaynak.exists():
         raise DosyaHatasi(f"'{kaynak}' dosyası bulunamadı.")
     try:
-        satirlar = kaynak.read_text(encoding="utf-8").splitlines()
+        # utf-8-sig: Excel'in eklediği BOM ilk satırın atlanmasına yol açmasın.
+        satirlar = kaynak.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise DosyaHatasi(f"'{kaynak}' dosyası okunamadı: {exc}") from exc
 
@@ -244,6 +241,9 @@ def sinyal_csv_oku(
 
     if not ham:
         raise DosyaHatasi(f"'{kaynak}' dosyasında okunacak veri yok.")
+
+    if len(ham) == 1 and len(ham[0]) > 2:
+        ham = [[parca] for parca in ham[0]]
 
     ilk = ham[0]
     iki_sutun = len(ilk) >= 2
@@ -265,17 +265,29 @@ def sinyal_csv_oku(
                 raise DosyaHatasi(
                     f"{sira}. satırda iki sütun bekleniyordu, {len(parca)} bulundu."
                 )
+            if len(parca) > 2:
+                raise DosyaHatasi(
+                    f"{sira}. satırda iki sütun bekleniyordu, {len(parca)} bulundu. "
+                    "Ondalık virgül kullanıyorsanız sütunları ';' ile ayırın."
+                )
             try:
-                indeksler.append(int(float(parca[0])))
+                indeks = float(parca[0])
+                if not indeks.is_integer():
+                    raise ValueError("indeks tamsayı değil")
             except ValueError as exc:
                 raise DosyaHatasi(
                     f"{sira}. satırın indeksi '{parca[0]}' tamsayıya çevrilemedi."
                 ) from exc
+            indeksler.append(int(indeks))
             degerler.append(_sayi_oku(parca[1]))
         if len(set(indeksler)) != len(indeksler):
             raise DosyaHatasi("Dosyada yinelenen zaman indeksi var.")
         bas = min(indeksler)
         son = max(indeksler)
+        if son - bas + 1 > MAKS_SINYAL_UZUNLUGU:
+            raise DosyaHatasi(
+                f"İndeks aralığı çok geniş ({son - bas + 1} > {MAKS_SINYAL_UZUNLUGU})."
+            )
         dizi: np.ndarray = np.zeros(
             son - bas + 1,
             dtype=complex if any(isinstance(v, complex) for v in degerler) else float,
@@ -329,7 +341,7 @@ def wav_oku(yol: str | Path) -> tuple[np.ndarray, int]:
             genislik = dosya.getsampwidth()
             hiz = dosya.getframerate()
             kare = dosya.readframes(dosya.getnframes())
-    except (OSError, wave.Error) as exc:
+    except (OSError, EOFError, wave.Error) as exc:
         raise DosyaHatasi(f"'{kaynak}' WAV dosyası okunamadı: {exc}") from exc
 
     if genislik == 1:
@@ -344,7 +356,7 @@ def wav_oku(yol: str | Path) -> tuple[np.ndarray, int]:
             f"Desteklenmeyen WAV örnek genişliği: {genislik * 8} bit."
         )
     if kanal > 1:
-        veri = veri.reshape(-1, kanal).mean(axis=1)
+        veri = veri[: veri.size - veri.size % kanal].reshape(-1, kanal).mean(axis=1)
     if veri.size == 0:
         raise DosyaHatasi("WAV dosyası hiç örnek içermiyor.")
     return veri, int(hiz)

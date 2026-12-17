@@ -8,7 +8,7 @@ karşılaştırması ve fark grafiği çizilir.
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 from typing import NamedTuple
 
 import numpy as np
@@ -21,7 +21,16 @@ from konvolusyon.sinyal import Sinyal
 
 from .grafik_panelleri import GrafikPaneli, eksen_bicimlendir, stem_ciz
 from .metinler import METINLER as M
-from .ortak import SinyalSaglayici, hizala_cift, kisa_sayi
+from .ortak import (
+    SinyalSaglayici,
+    ayni_sinyal,
+    hata_goster,
+    hizala_cift,
+    kisa_sayi,
+    ondalik_oku,
+    tamsayi_oku,
+)
+from .temalar import metin_kutusu_renklendir
 
 KISA_ACIKLAMALAR: dict[str, str] = {
     "değişme": "x*h = h*x",
@@ -156,10 +165,16 @@ class OzelliklerSekmesi(ttk.Frame):
             "aciklama": M["ozellik_sutun_aciklama"],
         }
         genislikler = {"ozellik": 220, "fark": 110, "sonuc": 80, "aciklama": 360}
+        # Genişlikler 96 dpi için verilmiştir; ölçekli ekranlarda yazı büyüdüğü
+        # için aynı oranda büyütülür, aksi hâlde başlıklar kesilir.
+        olcek = max(1.0, float(self.winfo_fpixels("1i")) / 96.0)
         for kolon, baslik in basliklar.items():
             self.tablo.heading(kolon, text=baslik)
             self.tablo.column(
-                kolon, width=genislikler[kolon], anchor="w", stretch=kolon == "aciklama"
+                kolon,
+                width=round(genislikler[kolon] * olcek),
+                anchor="w",
+                stretch=kolon == "aciklama",
             )
         self.tablo.grid(row=0, column=0, sticky="ew")
         kaydirma = ttk.Scrollbar(
@@ -186,6 +201,7 @@ class OzelliklerSekmesi(ttk.Frame):
         kanit_cerceve.columnconfigure(0, weight=1)
         self._kanit = tk.Text(kanit_cerceve, wrap="word", width=44, height=12, state="disabled")
         self._kanit.grid(row=0, column=0, sticky="nsew")
+        metin_kutusu_renklendir(self._kanit, self._tema)
         kaydirma2 = ttk.Scrollbar(
             kanit_cerceve, orient="vertical", command=self._kanit.yview
         )
@@ -200,22 +216,30 @@ class OzelliklerSekmesi(ttk.Frame):
         try:
             x, h = self._saglayici()
         except KonvolusyonHatasi as exc:
+            self._x = self._h = None
+            self._sonuclari_temizle()
             self._bilgi.set(str(exc))
             return
         self._x, self._h = x, h
-        self._sonuclar = []
-        self.tablo.delete(*self.tablo.get_children())
+        self._sonuclari_temizle()
         self._bilgi.set(
             M["ozellik_sinyal_bilgi"].format(
                 n=x.uzunluk, m=h.uzunluk, ax=x.baslangic, ah=h.baslangic
             )
         )
 
+    def _sonuclari_temizle(self) -> None:
+        """Önceki sinyallere ait tablo, grafik ve kanıt metnini siler."""
+        self._sonuclar = []
+        self._karsilastirma = None
+        self.tablo.delete(*self.tablo.get_children())
+        self._grafik.bosalt(M["ozellik_sec"])
+        self._kanit.configure(state="normal")
+        self._kanit.delete("1.0", "end")
+        self._kanit.configure(state="disabled")
+
     def _g_sinyali(self) -> Sinyal:
-        try:
-            baslangic = int(self.g_baslangic.get().strip())
-        except ValueError as exc:
-            raise KonvolusyonHatasi(M["baslangic_kisa"] + " tamsayı olmalı.") from exc
+        baslangic = tamsayi_oku(self.g_baslangic.get(), M["baslangic_kisa"])
         return metinden_sinyal(self.g_metni.get(), baslangic=baslangic, ad="g")
 
     def dogrula(self) -> list[tuple[str, DogrulamaSonucu]]:
@@ -226,11 +250,11 @@ class OzelliklerSekmesi(ttk.Frame):
                 return []
         try:
             g = self._g_sinyali()
-            tolerans = float(self.tolerans.get().strip().replace(",", "."))
+            tolerans = ondalik_oku(self.tolerans.get(), M["ozellik_tolerans"])
             if tolerans < 0:
                 raise KonvolusyonHatasi(M["ozellik_tolerans"] + " negatif olamaz.")
-        except (KonvolusyonHatasi, ValueError) as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+        except KonvolusyonHatasi as exc:
+            hata_goster(self, exc)
             return []
 
         x, h = self._x, self._h
@@ -240,7 +264,7 @@ class OzelliklerSekmesi(ttk.Frame):
         try:
             self._sonuclar = hepsini_dogrula(x, h, g, tolerans)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return []
 
         self.tablo.delete(*self.tablo.get_children())
@@ -477,14 +501,20 @@ class OzelliklerSekmesi(ttk.Frame):
         """Paneli yeni temayla yeniden çizer."""
         self._tema = tema
         self._grafik.tema_ayarla(tema)
+        metin_kutusu_renklendir(self._kanit, tema)
         if self._karsilastirma is not None:
             self._ciz()
         else:
             self._grafik.bosalt(M["ozellik_sec"])
 
     def etkinles(self) -> None:
-        """Sekme ilk kez açıldığında sinyalleri yükler."""
-        if self._x is None or self._h is None:
+        """Sekme görünür olduğunda, girdi değiştiyse sinyalleri tazeler."""
+        try:
+            x, h = self._saglayici()
+        except KonvolusyonHatasi:
+            self.sinyalleri_al()
+            return
+        if not (ayni_sinyal(x, self._x) and ayni_sinyal(h, self._h)):
             self.sinyalleri_al()
 
     def destroy(self) -> None:  # noqa: D401 - Tk yaşam döngüsü

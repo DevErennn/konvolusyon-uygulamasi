@@ -87,9 +87,11 @@ def _sonuc(y: np.ndarray, baslangic: int, ad: str) -> Sinyal:
 def konvolusyon_dogrudan(x: Sinyal, h: Sinyal) -> Sinyal:
     """Konvolüsyonu iç içe iki döngüyle, tanımdan doğrudan hesaplar.
 
-    ``y[n] = sum_k x[k] * h[n-k]`` toplamı, sıfır olmayan terimler için
-    açıkça biriktirilir. Eğitim amaçlı en yalın sürümdür; karmaşık değerli
-    sinyalleri destekler.
+    Her çıkış indeksi ``n`` için ``h[n-k]``'nin tanımlı olduğu ``k`` aralığı
+    ``max(0, n-M+1) ≤ k ≤ min(n, N-1)`` bulunur ve ``y[n] = sum_k x[k] * h[n-k]``
+    toplamı açıkça biriktirilir (dizi indeksleri 0'dan başlar; gerçek zaman
+    ekseni sonuçta ``a_x + a_h`` ile kaydırılır). Eğitim amaçlı en yalın
+    sürümdür; karmaşık değerli sinyalleri destekler.
 
     Example:
         >>> konvolusyon_dogrudan(Sinyal([1, 2]), Sinyal([1, 1])).degerler.tolist()
@@ -101,12 +103,13 @@ def konvolusyon_dogrudan(x: Sinyal, h: Sinyal) -> Sinyal:
     tur = np.result_type(xd.dtype, hd.dtype)
     y = np.zeros(n + m - 1, dtype=tur)
 
-    for i in range(n):
-        xi = xd[i]
-        if xi == 0:
-            continue
-        for j in range(m):
-            y[i + j] += xi * hd[j]
+    for indis in range(n + m - 1):
+        k_alt = max(0, indis - m + 1)
+        k_ust = min(indis, n - 1)
+        toplam = y[indis]
+        for k in range(k_alt, k_ust + 1):
+            toplam += xd[k] * hd[indis - k]
+        y[indis] = toplam
 
     return _sonuc(y, x.baslangic + h.baslangic, f"{x.ad}*{h.ad}")
 
@@ -173,8 +176,8 @@ def konvolusyon_dairesel(x: Sinyal, h: Sinyal, L: int | None = None) -> Sinyal:
     Girişler ``L`` noktaya sıfır dolgulanır (``L``'den uzunsa kırpılır) ve
     ``y[t] = sum_k x[k] * h[(t-k) mod L]`` uygulanır.
 
-    ``L >= N + M - 1`` seçildiğinde sonuç doğrusal konvolüzyonla birebir
-    aynıdır. ``L < N + M - 1`` seçildiğinde zaman alyasing'i (örtüşme)
+    ``L >= N + M - 1`` seçildiğinde sonuç doğrusal konvolüsyonla birebir
+    aynıdır. ``L < N + M - 1`` seçildiğinde zamanda örtüşme (aliasing)
     gözlenir; bu, dairesel konvolüsyonun doğal sonucudur.
 
     Args:
@@ -376,6 +379,6 @@ def konvolusyon(
 def dairesel_dolgu_yeterli(x: Sinyal, h: Sinyal, L: int) -> bool:
     """``L`` noktalı dairesel konvolüsyon doğrusal sonuca eşit mi?
 
-    ``L >= N + M - 1`` ise eşittir; aksi halde zaman alyasing'i beklenir.
+    ``L >= N + M - 1`` ise eşittir; aksi halde zamanda örtüşme (aliasing) beklenir.
     """
     return int(L) >= x.uzunluk + h.uzunluk - 1

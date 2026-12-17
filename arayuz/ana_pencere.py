@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
+from types import TracebackType
 
 from konvolusyon import __version__
 from konvolusyon.sinyal import Sinyal
+from konvolusyon.yardimci import gunluk_ayarla
 
 from .ayarlar import ayarlari_kaydet, ayarlari_yukle, varsayilan_yol
 from .metinler import METINLER as M
+from .ortak import hata_goster
 from .sekme_animasyon import AnimasyonSekmesi
 from .sekme_ek_araclar import EkAraclarSekmesi
 from .sekme_karsilastirma import KarsilastirmaSekmesi
@@ -41,6 +45,7 @@ class AnaPencere:
         self._yazi = max(MIN_YAZI_BOYUTU, min(MAKS_YAZI_BOYUTU, self._yazi))
 
         self.kok = tk.Tk()
+        self.kok.report_callback_exception = self._beklenmeyen_hata
         self.kok.title(M["uygulama_basligi"])
         self.kok.geometry("1280x760")
         self.kok.minsize(1024, 640)
@@ -52,6 +57,15 @@ class AnaPencere:
         self._menu_olustur()
         self._kisayollar()
         self.kok.protocol("WM_DELETE_WINDOW", self.kapat)
+
+    def _beklenmeyen_hata(
+        self,
+        _tur: type[BaseException],
+        hata: BaseException,
+        _iz: TracebackType | None,
+    ) -> None:
+        """Olay döngüsünde yakalanmayan her hatayı günlüğe yazar ve gösterir."""
+        hata_goster(self.kok, hata)
 
     # ------------------------------------------------------------------
     # Kurulum
@@ -77,7 +91,10 @@ class AnaPencere:
         self.defter.add(self.ozellikler, text=M["sekme_ozellikler"])
 
         self.lti = LTISekmesi(
-            self.defter, sinyal_saglayici=self._sinyalleri_sagla, tema=self._tema
+            self.defter,
+            sinyal_saglayici=self._sinyalleri_sagla,
+            tema=self._tema,
+            kesik_mi=lambda: sekme.h_panel.kesik_mi,
         )
         self.defter.add(self.lti, text=M["sekme_lti"])
 
@@ -212,19 +229,26 @@ class AnaPencere:
         self.kok.bind("<F1>", lambda _olay: self.yardim_goster())
         self.kok.bind("<space>", self._bosluk_tuslari)
 
-    def _bosluk_tuslari(self, _olay: object | None = None) -> str | None:
+    def _bosluk_tuslari(self, olay: tk.Event | None = None) -> str | None:
         """Animasyon sekmesindeyken Space ile oynat/duraklat yapar.
 
-        Metin giriş alanlarında boşluk tuşunun normal işlevi korunur.
+        Metin giriş alanlarında boşluk tuşunun normal işlevi korunur. Odak bir
+        düğmedeyse tuşu düğmenin kendisi işler; burada da işlemek Oynat
+        düğmesini aynı anda iki kez tetikleyip etkisiz bırakırdı.
         """
-        odak = self.kok.focus_get()
-        if odak is not None and odak.winfo_class() in (
+        # Tuşu alan öğe olayın kendisinden okunur; focus_get() pencere ön
+        # planda değilken None döner ve tuş iki kez işlenirdi.
+        odak = getattr(olay, "widget", None) or self.kok.focus_get()
+        if isinstance(odak, tk.Misc) and odak.winfo_class() in (
             "Entry",
             "TEntry",
             "TCombobox",
             "TSpinbox",
             "Text",
             "Spinbox",
+            "TButton",
+            "TCheckbutton",
+            "TRadiobutton",
         ):
             return None
         try:
@@ -328,4 +352,9 @@ class AnaPencere:
 
 def uygulama_calistir(ayar_yolu: str | Path | None = None) -> None:
     """Uygulamayı oluşturup çalıştırır (``main.py`` için kısayol)."""
-    AnaPencere(ayar_yolu=ayar_yolu).calistir()
+    ayar = Path(ayar_yolu) if ayar_yolu is not None else varsayilan_yol()
+    try:
+        gunluk_ayarla(ayar.parent / "konvolusyon.log")
+    except OSError as exc:  # pragma: no cover - yazılamayan ev dizini
+        sys.stderr.write(f"Günlük dosyası açılamadı: {exc}\n")
+    AnaPencere(ayar_yolu=ayar).calistir()

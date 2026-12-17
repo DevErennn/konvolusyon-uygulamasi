@@ -7,6 +7,7 @@ DTFT genlik/faz/grup gecikmesi ve isteğe bağlı giriş-çıkış benzetimi sun
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox, ttk
 from typing import cast
 
@@ -20,14 +21,14 @@ from konvolusyon.lti import (
     dtft,
     faz_acilmis,
     genlik_db,
-    grup_gecikmesi,
+    grup_gecikmesi_tam,
     lti_analizi,
 )
 from konvolusyon.sinyal import Sinyal
 
 from .grafik_panelleri import GrafikPaneli, eksen_bicimlendir, stem_ciz
 from .metinler import METINLER as M
-from .ortak import SinyalSaglayici, kisa_sayi
+from .ortak import SinyalSaglayici, ayni_sinyal, hata_goster, kisa_sayi, tamsayi_oku
 
 MAKS_LTI_ORNEK = 200_000
 """Bu uzunluğun üzerindeki dürtü yanıtları için DTFT maliyeti yüksektir."""
@@ -47,9 +48,12 @@ class LTISekmesi(ttk.Frame):
         master: tk.Misc,
         sinyal_saglayici: SinyalSaglayici,
         tema: str = "acik",
+        kesik_mi: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(master, padding=6)
         self._saglayici = sinyal_saglayici
+        self._kesik_mi = kesik_mi or (lambda: False)
+        self._son_kesik = False
         self._tema = tema
         self._x: Sinyal | None = None
         self._h: Sinyal | None = None
@@ -158,30 +162,40 @@ class LTISekmesi(ttk.Frame):
             self._temizle()
             self._bilgi.set(str(exc))
             return
-        self._x, self._h = x, h
+        self._temizle()
         if h.uzunluk > MAKS_LTI_ORNEK:
             self._bilgi.set(M["lti_cok_uzun"].format(maks=MAKS_LTI_ORNEK))
             return
+        self._son_kesik = self._kesik_mi()
         try:
-            self.ozet = lti_analizi(h)
+            self.ozet = lti_analizi(h, ifade_kaynakli=self._son_kesik)
             omega, H = dtft(h)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return
+        self._x, self._h = x, h
         self._omega, self._H = omega, H
         self._s = basamak_yaniti(h)
         self._faz = faz_acilmis(H)
-        self._gd = grup_gecikmesi(omega, H)
+        self._gd = grup_gecikmesi_tam(h, omega)
         self._bilgi.set(M["lti_hazir"])
         self._ozet_guncelle()
-        self._cikis_x = self._cikis_y = None
-        if self.giris_metni.get().strip() == "":
-            try:
-                self._cikis_x = x
-                self._cikis_y = konvolusyon(x, h, "otomatik")
-            except KonvolusyonHatasi:
-                self._cikis_x = self._cikis_y = None
+        try:
+            self._cikis_x = self._giris_sinyali()
+            self._cikis_y = konvolusyon(self._cikis_x, h, "otomatik")
+        except KonvolusyonHatasi:
+            self._cikis_x = self._cikis_y = None
         self._ciz()
+
+    def _giris_sinyali(self) -> Sinyal:
+        """Giriş kutusundaki sinyali, kutu boşsa ana sekmedeki ``x``'i verir."""
+        metin = self.giris_metni.get().strip()
+        if metin:
+            baslangic = tamsayi_oku(self.giris_baslangic.get(), M["baslangic_kisa"])
+            return metinden_sinyal(metin, baslangic=baslangic, ad="x")
+        if self._x is None:
+            raise KonvolusyonHatasi(M["lti_giris_yok"])
+        return self._x
 
     def _temizle(self) -> None:
         self._x = self._h = self._s = None
@@ -221,18 +235,11 @@ class LTISekmesi(ttk.Frame):
         if self._h is None:
             messagebox.showwarning(M["uyari"], M["lti_h_yok"], parent=self)
             return None
-        metin = self.giris_metni.get().strip()
         try:
-            if metin:
-                baslangic = int(self.giris_baslangic.get().strip())
-                x = metinden_sinyal(metin, baslangic=baslangic, ad="x")
-            elif self._x is not None:
-                x = self._x
-            else:
-                raise KonvolusyonHatasi(M["lti_giris_yok"])
+            x = self._giris_sinyali()
             y = konvolusyon(x, self._h, "otomatik")
-        except (KonvolusyonHatasi, ValueError) as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+        except KonvolusyonHatasi as exc:
+            hata_goster(self, exc)
             return None
         self._cikis_x, self._cikis_y = x, y
         self._ciz()
@@ -303,22 +310,15 @@ class LTISekmesi(ttk.Frame):
             ylabel="Genlik",
         )
         if self._cikis_x is not None and self._cikis_y is not None:
-            eksen_cikis.plot(
-                self._cikis_x.indisler,
-                _gercek(self._cikis_x.degerler),
-                color=renk["x"],
-                linewidth=1.0,
-                marker="o",
-                markersize=2,
-                label="x[n]",
-            )
-            eksen_cikis.plot(
-                self._cikis_y.indisler,
-                _gercek(self._cikis_y.degerler),
-                color=renk["y"],
-                linewidth=1.4,
-                label="y[n]",
-            )
+            for sinyal, anahtar, isaret, etiket in (
+                (self._cikis_x, "x", "s", "x[n]"),
+                (self._cikis_y, "y", "o", "y[n]"),
+            ):
+                stem_ciz(
+                    eksen_cikis, sinyal.indisler, _gercek(sinyal.degerler),
+                    renk[anahtar], isaret=isaret, boyut=4,
+                )
+                eksen_cikis.plot([], [], color=renk[anahtar], marker=isaret, label=etiket)
             eksen_cikis.legend(
                 loc="upper right", fontsize=7, frameon=False, labelcolor=renk["on"]
             )
@@ -348,8 +348,17 @@ class LTISekmesi(ttk.Frame):
             self._grafik.bosalt(M["lti_veri_yok"])
 
     def etkinles(self) -> None:
-        """Sekme ilk kez açıldığında ``h``'yi yükler."""
-        if self._h is None:
+        """Sekme görünür olduğunda, girdi değiştiyse analizi tazeler."""
+        try:
+            x, h = self._saglayici()
+        except KonvolusyonHatasi:
+            self.yenile()
+            return
+        if not (
+            ayni_sinyal(x, self._x)
+            and ayni_sinyal(h, self._h)
+            and self._son_kesik == self._kesik_mi()
+        ):
             self.yenile()
 
     def destroy(self) -> None:  # noqa: D401 - Tk yaşam döngüsü

@@ -4,15 +4,18 @@
 
     python ornek_ciktilar/arayuz_ekran_goruntusu.py
 
-Görüntü ``ornek_ciktilar/ekran_konvolusyon.png`` dosyasına yazılır. Ekran
-görüntüsü alamayan (başsız) ortamlarda betik anlaşılır bir hata verir.
+Görüntü ``ornek_ciktilar/ekran_konvolusyon.png`` dosyasına yazılır. Yakalama,
+rapor üreticinin kullandığı yöntemle yapılır: Windows'ta pencere kendi
+içeriğini çizer; böylece masaüstü, bildirimler veya üstteki başka pencereler
+görüntüye karışmaz. Ekran görüntüsü alamayan (başsız) ortamlarda betik
+anlaşılır bir hata verir.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 KOK = Path(__file__).resolve().parent.parent
@@ -20,74 +23,35 @@ if str(KOK) not in sys.path:
     sys.path.insert(0, str(KOK))
 
 
-def _pencere_dikdortgeni(uygulama: object) -> tuple[int, int, int, int]:
-    """Pencere çerçevesi dahil ekran dikdörtgenini döndürür."""
-    import os
+def main() -> int:
+    from rapor_uretici import ekran_goruntusu as eg
 
-    kok = uygulama.kok  # type: ignore[attr-defined]
     if os.name == "nt":
         import ctypes
-        from ctypes import wintypes
 
-        hwnd = kok.winfo_id()
-        ebeveyn = ctypes.windll.user32.GetParent(hwnd)  # type: ignore[attr-defined]
-        hedef = ebeveyn or hwnd
-        dikdortgen = wintypes.RECT()
-        ctypes.windll.user32.GetWindowRect(  # type: ignore[attr-defined]
-            hedef, ctypes.byref(dikdortgen)
-        )
-        return (
-            dikdortgen.left,
-            dikdortgen.top,
-            dikdortgen.right - dikdortgen.left,
-            dikdortgen.bottom - dikdortgen.top,
-        )
-    return (
-        kok.winfo_rootx(),
-        kok.winfo_rooty(),
-        kok.winfo_width(),
-        kok.winfo_height(),
-    )
-
-
-def main() -> int:
-    try:
-        import mss
-        import mss.tools
-    except ImportError:
-        sys.stderr.write("Ekran görüntüsü için 'mss' paketi gerekli.\n")
-        return 1
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+        except OSError:  # pragma: no cover - eski Windows
+            ctypes.windll.user32.SetProcessDPIAware()  # type: ignore[attr-defined]
 
     from arayuz.ana_pencere import AnaPencere
 
     ayar = Path(tempfile.gettempdir()) / "konvolusyon_ekran_ayar.json"
     uygulama = AnaPencere(ayar_yolu=ayar)
     try:
-        uygulama.sekme.ornek_yukle("Dikdörtgen * Dikdörtgen")
-        uygulama.sekme.hesapla_senkron()
-        uygulama.kok.geometry("+30+30")
-        uygulama.kok.attributes("-topmost", True)
+        olcek = max(1.0, float(uygulama.kok.winfo_fpixels("1i")) / 96.0)
+        uygulama.kok.geometry(f"{round(1200 * olcek)}x{round(740 * olcek)}+30+30")
         uygulama.kok.deiconify()
-        uygulama.kok.lift()
-        uygulama.kok.focus_force()
-        for _ in range(12):
-            uygulama.kok.update()
-            time.sleep(0.12)
-        sol, ust, genislik, yukseklik = _pencere_dikdortgeni(uygulama)
-        hedef = KOK / "ornek_ciktilar" / "ekran_konvolusyon.png"
-        ekran_sinifi = getattr(mss, "MSS", mss.mss)
-        with ekran_sinifi() as ekran:
-            goruntu = ekran.grab(
-                {
-                    "left": sol,
-                    "top": ust,
-                    "width": genislik,
-                    "height": yukseklik,
-                }
-            )
-            mss.tools.to_png(goruntu.rgb, goruntu.size, output=str(hedef))
+        uygulama.sekme.ornek_yukle("Sinüs * Hareketli ortalama")
+        uygulama.sekme.hesapla_senkron()
+        eg._bekle(uygulama, 0.8)
+        eg.CIKTI = KOK / "ornek_ciktilar"
+        hedef = eg._yakala(uygulama, "ekran_konvolusyon.png")
         sys.stdout.write(f"Ekran görüntüsü kaydedildi: {hedef}\n")
         return 0
+    except Exception as exc:  # pragma: no cover - görüntü ortamına bağlı
+        sys.stderr.write(f"Ekran görüntüsü alınamadı: {exc}\n")
+        return 1
     finally:
         uygulama.kapat()
 

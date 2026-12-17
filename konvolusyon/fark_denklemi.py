@@ -16,6 +16,7 @@ import numpy as np
 
 from .hatalar import GecersizSinyalHatasi
 from .sinyal import Sinyal
+from .yardimci import MAKS_SINYAL_UZUNLUGU
 
 Katsayi = Sequence[float | complex] | np.ndarray
 
@@ -126,6 +127,10 @@ def durtu_yaniti(
         raise GecersizSinyalHatasi("Dürtü yanıtı uzunluğu tamsayı olmalı.")
     if int(uzunluk) < 1:
         raise GecersizSinyalHatasi("Dürtü yanıtı uzunluğu en az 1 olmalı.")
+    if int(uzunluk) > MAKS_SINYAL_UZUNLUGU:
+        raise GecersizSinyalHatasi(
+            f"Dürtü yanıtı uzunluğu en fazla {MAKS_SINYAL_UZUNLUGU} olabilir."
+        )
     durtu = np.zeros(int(uzunluk))
     durtu[0] = 1.0
     return fark_denklemi_coz(b, a, durtu, baslangic=baslangic)

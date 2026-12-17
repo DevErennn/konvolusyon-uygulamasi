@@ -79,9 +79,9 @@ def uret() -> dict[str, Path]:
             [
                 "Girdi: x (N), h (M), başlangıçlar ax, ah",
                 "y ← N+M−1 uzunluğunda sıfır dizisi",
-                "Her n = 0 … N+M−2 için",
-                "  k = max(0, n−M+1) … min(n, N−1)",
-                "  y[n] ← y[n] + x[k]·h[n−k]",
+                "Her n = 0 … N+M−2 için (dizi indeksi)",
+                "  k = max(0, n−M+1) … min(n, N−1) için",
+                "    y[n] ← y[n] + x[k]·h[n−k]",
                 "Sinyal(y, ax+ah) döndür",
             ],
             karar=2,
@@ -102,7 +102,7 @@ def uret() -> dict[str, Path]:
             "FFT tabanlı konvolüsyon",
             [
                 "Girdi: x (N), h (M)",
-                "L ← N+M−1'den büyük en küçük 2'nin kuvveti",
+                "L ← N+M−1  (dairesel örtüşmeyi önleyen en küçük uzunluk)",
                 "X ← rfft(x, L),  H ← rfft(h, L)",
                 "Y ← X · H  (noktasal çarpım)",
                 "y ← irfft(Y, L)[0:N+M−1]",

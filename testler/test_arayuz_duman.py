@@ -315,3 +315,314 @@ def test_ek_araclar_tema_degisimi(pencere) -> None:
         assert pencere.ek_araclar._tema == "koyu"
     finally:
         pencere.tema_degistir("acik")
+
+
+# ----------------------------------------------------------------------
+# Regresyon testleri: arayüzde bulunup düzeltilen hatalar
+# ----------------------------------------------------------------------
+def _bekle(pencere, saniye: float = 0.45) -> None:
+    """Gecikmeli önizleme ve zamanlayıcıların çalışması için olay döngüsünü döndürür."""
+    bitis = time.time() + saniye
+    while time.time() < bitis:
+        pencere.kok.update()
+        time.sleep(0.01)
+
+
+def _hazir_sec(panel, ad: str, uzunluk: str | None = None) -> None:
+    panel._kaynak.set("Hazır sinyal")
+    panel._kaynak_degisti()
+    panel._hazir.set(ad)
+    panel._hazir_degisti()
+    if uzunluk is not None:
+        panel._uzunluk.set(uzunluk)
+
+
+def test_takas_kayipsiz_ve_kaynak_turunu_korur(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("0.123456789, 1e-12, 3", 0)
+    _hazir_sec(sekme.h_panel, "Sinüs")
+    sekme.h_panel._baslangic.set("-2")
+    x0, h0 = sekme.x_panel.sinyal_uret(), sekme.h_panel.sinyal_uret()
+    sekme.x_h_degistir()
+    x1, h1 = sekme.x_panel.sinyal_uret(), sekme.h_panel.sinyal_uret()
+    assert x1.esit(h0, tolerans=0.0) and h1.esit(x0, tolerans=0.0)
+    assert sekme.x_panel._kaynak.get() == "Hazır sinyal"
+    assert x1.ad == sekme.x_panel.ad
+
+
+def test_sinyal_metni_kayipsiz() -> None:
+    from arayuz.sinyal_girisi import sinyal_metni
+    from konvolusyon.dogrulama import metinden_sinyal
+    from konvolusyon.sinyal import Sinyal
+
+    sinyal = Sinyal([0.1 + 0.2, 1 / 3, 1e-300, 123456789.123, 2 - 1j])
+    geri = metinden_sinyal(sinyal_metni(sinyal))
+    assert geri.esit(sinyal, tolerans=0.0)
+
+
+def test_oturum_bayat_y_kaydetmez(pencere, tmp_path: Path, monkeypatch) -> None:
+    import json
+    from tkinter import filedialog
+
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1, 2, 3", 0)
+    sekme.h_panel.set_metin("1, 1", 0)
+    sekme.hesapla_senkron()
+    sekme.x_panel.set_metin("5, 5", 0)
+    _bekle(pencere)
+    assert "Girdi değişti" in sekme.durum.get()
+    hedef = tmp_path / "oturum.json"
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **_: str(hedef))
+    sekme.oturum_kaydet()
+    veri = json.loads(hedef.read_text(encoding="utf-8"))
+    assert not veri.get("y")
+    assert veri["x"]["degerler"] == [5.0, 5.0]
+
+
+def test_temizle_sonrasi_tema_eski_grafigi_getirmez(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1, 2, 3", 0)
+    sekme.h_panel.set_metin("1, 1", 0)
+    sekme.hesapla_senkron()
+    sekme.temizle()
+    _bekle(pencere)
+    pencere.tema_degistir("koyu")
+    try:
+        assert sekme.g_x._son is None and sekme.g_y._son is None
+        assert sekme.x_panel._hata.get() == ""
+    finally:
+        pencere.tema_degistir("acik")
+
+
+def test_stem_cizgileri_tema_renginde(pencere) -> None:
+    from matplotlib.colors import to_rgba
+
+    from arayuz.temalar import palet
+
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1, 2, 3", 0)
+    sekme.h_panel.set_metin("1, 1", 0)
+    sekme.hesapla_senkron()
+    cizgi_rengi = sekme.g_y.eksen.collections[0].get_color()[0]
+    assert to_rgba(cizgi_rengi) == pytest.approx(to_rgba(palet("acik")["y"]))
+
+
+@pytest.mark.parametrize("metin", ["inf", "2.7", "1e400", "abc"])
+def test_gecersiz_baslangic_yakalanir(pencere, metin: str) -> None:
+    panel = pencere.sekme.x_panel
+    panel.set_metin("1, 2", 0)
+    panel._baslangic.set(metin)
+    assert panel.sinyal_uret_veya_none() is None
+    assert "tamsayı" in panel._hata.get()
+    panel._baslangic.set("0")
+
+
+def test_tablo_ve_durum_buyuk_tamsayiyi_yuvarlamaz(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1234567", 0)
+    sekme.h_panel.set_metin("1", 0)
+    sekme.hesapla_senkron()
+    assert sekme.tablo.item(sekme.tablo.get_children()[0], "values")[1] == "1234567"
+    assert "Σy=1234567" in sekme.durum.get()
+
+
+def test_yavas_yontem_kilitlemeden_reddedilir(pencere, monkeypatch) -> None:
+    from tkinter import messagebox
+
+    mesajlar: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **_: mesajlar.append(a[1]))
+    sekme = pencere.sekme
+    _hazir_sec(sekme.x_panel, "Rastgele (düzgün)", "100000")
+    _hazir_sec(sekme.h_panel, "Rastgele (düzgün)", "100000")
+    sekme.yontem.set("Doğrudan toplam")
+    basla = time.perf_counter()
+    sekme.hesapla()
+    assert time.perf_counter() - basla < 2.0
+    assert mesajlar and "FFT" in mesajlar[-1]
+    assert not sekme._calisiyor
+
+
+def test_iptalden_sonra_gec_sonuc_yok_sayilir(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1, 2, 3", 0)
+    sekme.h_panel.set_metin("1, 1", 0)
+    sekme.hesapla()
+    sekme._iptal_et()
+    assert not sekme._calisiyor
+    sekme.x_panel.set_metin("1, 1", 0)
+    sekme.hesapla()
+    bitis = time.time() + 5
+    while sekme._calisiyor and time.time() < bitis:
+        _bekle(pencere, 0.05)
+    _bekle(pencere, 0.2)
+    assert sekme._son_y is not None
+    assert sekme._son_y.degerler.tolist() == [1.0, 2.0, 1.0]
+
+
+def test_animasyon_yenile_ve_hiz(pencere) -> None:
+    anim = pencere.animasyon
+    pencere.sekme.x_panel.set_metin("{1, 2, [3]}", 0)
+    pencere.sekme.h_panel.set_metin("1, 1", 0)
+    anim.yenile()
+    assert anim._n_degiskeni.get() == str(anim._y.baslangic) == "-2"
+    anim.oynat_duraklat()
+    assert anim._oynatiliyor
+    anim.yenile()
+    assert anim._zamanlayici is None and not anim._oynatiliyor
+    anim._hiz_degisti(anim._hiz_olcegi.cget("to"))
+    assert anim._hiz == 150  # sağ uç = en hızlı
+    anim.durdur()
+
+
+def test_space_dugmede_bir_kez_islenir(pencere, monkeypatch) -> None:
+    anim = pencere.animasyon
+    pencere.sekme.x_panel.set_metin("1, 2, 3", 0)
+    pencere.sekme.h_panel.set_metin("1, 1", 0)
+    pencere.defter.select(anim)
+    anim.yenile()
+    cagrilar: list[int] = []
+    monkeypatch.setattr(anim, "oynat_duraklat", lambda: cagrilar.append(1))
+    anim._oynat_dugme.configure(command=anim.oynat_duraklat)
+
+    class Olay:
+        widget = anim._oynat_dugme
+
+    # Odak düğmedeyken genel kısayol tuşu bırakır; düğme kendisi tetiklenir.
+    assert pencere._bosluk_tuslari(Olay()) is None
+    Olay.widget = anim
+    assert pencere._bosluk_tuslari(Olay()) == "break"
+    assert len(cagrilar) == 1
+    pencere.defter.select(pencere.sekme)
+
+
+def test_lti_ve_ozellikler_sinyal_degisince_yenilenir(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1, 2", 0)
+    sekme.h_panel.set_metin("1, 1, 1", 0)
+    pencere.lti.etkinles()
+    pencere.ozellikler.etkinles()
+    pencere.ozellikler.dogrula()
+    assert pencere.ozellikler.tablo.get_children()
+    sekme.h_panel.set_metin("2, 2", 0)
+    pencere.lti.etkinles()
+    pencere.ozellikler.etkinles()
+    assert pencere.lti._h.degerler.tolist() == [2.0, 2.0]
+    assert pencere.ozellikler._h.degerler.tolist() == [2.0, 2.0]
+    assert not pencere.ozellikler.tablo.get_children()
+
+
+def test_lti_kesik_sinyalde_uyari_ve_grup_gecikmesi(pencere) -> None:
+    import numpy as np
+
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("1", 0)
+    sekme.h_panel.set_metin("1, 1, 1", 0)
+    pencere.lti.yenile()
+    gecikme = pencere.lti._gd
+    assert np.nanmax(np.abs(gecikme - 1.0)) < 1e-6  # sıfırlarda sahte tepe yok
+    _hazir_sec(sekme.h_panel, "Üstel aⁿ", "30")
+    pencere.lti.etkinles()
+    assert pencere.lti.ozet is not None
+    assert pencere.lti.ozet["kesme_uyarisi"]
+
+
+def test_ozellikler_buyuk_genlikte_gecer(pencere) -> None:
+    sekme = pencere.sekme
+    sekme.x_panel.set_metin("100000, -300000, 250000", 0)
+    sekme.h_panel.set_metin("1000, 3, -7", 0)
+    pencere.ozellikler.sinyalleri_al()
+    pencere.ozellikler.dogrula()
+    assert all(sonuc.gecti for _, sonuc in pencere.ozellikler._sonuclar)
+
+
+def test_ses_yeni_dosyayi_okur_ve_spektrum_cizer(pencere, tmp_path: Path) -> None:
+    import numpy as np
+
+    from konvolusyon.dosya_io import wav_yaz
+
+    alt = pencere.ek_araclar.ses
+    for ad, n in (("a.wav", 100), ("b.wav", 300)):
+        wav_yaz(tmp_path / ad, np.full(n, 0.1), 8000)
+        alt._yol.set(str(tmp_path / ad))
+        alt._filtrele()
+        assert alt._giris is not None and alt._giris.size == n
+    assert len(alt.panel.eksenler) == 4
+
+
+def test_baglanti_aciklama_renkleri(pencere) -> None:
+    from matplotlib.colors import to_rgba
+
+    alt = pencere.ek_araclar.baglanti
+    alt._tur.set("Seri")
+    alt._calistir()
+    aciklama = alt.panel.eksenler[0].get_legend()
+    renk = alt.panel.renk()
+    beklenen = [to_rgba(renk[k]) for k in ("h", "x", "y")]
+    assert [to_rgba(h.get_color()) for h in aciklama.legend_handles] == beklenen
+
+
+def test_surekli_giris_ekseni_zamandir(pencere) -> None:
+    alt = pencere.ek_araclar.surekli
+    alt._degiskenler["dt"].set("0,1")
+    alt._calistir()
+    # x örneklerinin işaretçi çizgisi: t = 0, dt, 2dt, ... anlarında olmalı.
+    isaretciler = [
+        c.get_xdata()
+        for c in alt.panel.eksenler[0].get_lines()
+        if c.get_marker() == "o" and len(c.get_xdata()) > 1
+    ]
+    assert isaretciler
+    assert list(isaretciler[0][:3]) == pytest.approx([0.0, 0.1, 0.2])
+    assert alt.panel.eksenler[0].get_xlabel() == "t"
+
+
+def test_ters_konvolusyon_bolunmezse_uyarir(pencere) -> None:
+    alt = pencere.ek_araclar.ters
+    alt._y_metni.set("1, 2, 3")
+    alt._h_metni.set("1, 1")
+    alt._calistir()
+    assert "UYARI" in alt.durum.get()
+
+
+def test_ek_araclar_gecersiz_sayi_turkce_hata(pencere, monkeypatch) -> None:
+    from tkinter import messagebox
+
+    mesajlar: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **_: mesajlar.append(a[1]))
+    pencere.sekme.x_panel.set_metin("1, 2, 3", 0)
+    pencere.sekme.h_panel.set_metin("1, 1", 0)
+    alt = pencere.ek_araclar.bloklu
+    alt._blok.set("abc")
+    alt._calistir()
+    alt._blok.set("32")
+    assert mesajlar and "tamsayı" in mesajlar[-1]
+
+
+def test_beklenmeyen_hata_yakalanir_ve_gunluge_yazilir(pencere, monkeypatch, caplog) -> None:
+    from tkinter import messagebox
+
+    mesajlar: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **_: mesajlar.append(a[1]))
+    with caplog.at_level("ERROR", logger="konvolusyon"):
+        pencere.kok.report_callback_exception(
+            ZeroDivisionError, ZeroDivisionError("deneme"), None
+        )
+    assert mesajlar and "Beklenmeyen" in mesajlar[-1]
+    assert any("Beklenmeyen" in kayit.message for kayit in caplog.records)
+
+
+def test_sonsuz_hazir_sinyal_adlari_gecerli() -> None:
+    from arayuz.sinyal_girisi import HAZIR_TANIMLAR, SONSUZ_SINYALLER
+
+    assert SONSUZ_SINYALLER <= set(HAZIR_TANIMLAR)
+
+
+def test_karsilastirma_matrisi_sinyal_degisince_tazelenir(pencere) -> None:
+    kars = pencere.karsilastirma
+    pencere.sekme.x_panel.set_metin("1, 2, 3", 0)
+    pencere.sekme.h_panel.set_metin("1, 1", 0)
+    kars.matris_hesapla()
+    pencere.sekme.x_panel.set_metin("4, 5, 6, 7", 0)
+    kars.etkinles()
+    assert kars._matris_girdisi is not None
+    assert kars._matris_girdisi[0].degerler.tolist() == [4.0, 5.0, 6.0, 7.0]

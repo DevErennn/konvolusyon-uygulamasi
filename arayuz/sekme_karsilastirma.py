@@ -27,7 +27,7 @@ from konvolusyon.sinyal import Sinyal
 
 from .grafik_panelleri import GrafikPaneli, eksen_bicimlendir
 from .metinler import METINLER as M
-from .ortak import SinyalSaglayici, hizala_cift
+from .ortak import SinyalSaglayici, ayni_sinyal, hata_goster, hizala_cift
 
 YONTEM_ADLARI: dict[str, str] = {
     "dogrudan": "Doğrudan",
@@ -80,6 +80,7 @@ class KarsilastirmaSekmesi(ttk.Frame):
         self._saglayici = sinyal_saglayici
         self._tema = tema
         self.matris: dict[str, dict[str, float]] | None = None
+        self._matris_girdisi: tuple[Sinyal, Sinyal] | None = None
         self._satirlar: list[dict[str, object]] = []
         self._kuyruk: queue.Queue[tuple[str, object]] | None = None
         self._iptal: threading.Event | None = None
@@ -186,12 +187,15 @@ class KarsilastirmaSekmesi(ttk.Frame):
     # ------------------------------------------------------------------
     def matris_hesapla(self) -> dict[str, dict[str, float]]:
         """Aynı sinyal çiftinde 5 yöntemin ikili fark matrisini doldurur."""
+        ornek_kullanildi = False
+        self._matris_girdisi = None
         try:
             x, h = self._saglayici()
+            self._matris_girdisi = (x, h)
         except KonvolusyonHatasi:
             x = Sinyal(np.array([1.0, 2.0, 3.0]), 0, "x")
             h = Sinyal(np.array([1.0, 1.0, 1.0]), 0, "h")
-            self._durum.set(M["kars_sinyal_yok"])
+            ornek_kullanildi = True
         kirpildi = False
         if x.uzunluk > MAKS_MATRIS_ORNEK:
             x = Sinyal(x.degerler[:MAKS_MATRIS_ORNEK], x.baslangic, x.ad)
@@ -205,7 +209,7 @@ class KarsilastirmaSekmesi(ttk.Frame):
             for yontem in YONTEMLER:
                 sonuclar[yontem] = konvolusyon(x, h, yontem)
         except KonvolusyonHatasi as exc:
-            messagebox.showerror(M["hata"], str(exc), parent=self)
+            hata_goster(self, exc)
             return {}
 
         matris: dict[str, dict[str, float]] = {}
@@ -226,7 +230,9 @@ class KarsilastirmaSekmesi(ttk.Frame):
                 deger = matris[sol][sag]
                 degerler.append("0" if sol == sag else f"{deger:.3g}")
             self.tablo.insert("", "end", values=degerler)
-        if kirpildi:
+        if ornek_kullanildi:
+            self._durum.set(M["kars_sinyal_yok"])
+        elif kirpildi:
             self._durum.set(M["kars_matris_kirp"].format(maks=MAKS_MATRIS_ORNEK))
         else:
             self._durum.set(M["kars_matris_hazir"])
@@ -266,6 +272,7 @@ class KarsilastirmaSekmesi(ttk.Frame):
         if uzunluklar is None:
             return
         self._satirlar = []
+        self._grafik.bosalt(M["kars_grafik_veri_yok"])
         self._tamamlanan = 0
         self._atlanan = 0
         self._toplam = len(uzunluklar) * len(YONTEMLER)
@@ -318,7 +325,7 @@ class KarsilastirmaSekmesi(ttk.Frame):
                 return
             elif tur == "hata":
                 self._bitir(False)
-                messagebox.showerror(M["hata"], str(veri), parent=self)
+                hata_goster(self, cast(BaseException, veri))
                 return
         oran = 100.0 * self._tamamlanan / max(1, self._toplam)
         self.ilerleme.configure(value=oran)
@@ -454,7 +461,18 @@ class KarsilastirmaSekmesi(ttk.Frame):
             self._grafik.bosalt(M["kars_grafik_veri_yok"])
 
     def etkinles(self) -> None:
-        """Sekme görünür olduğunda özel bir işlem yapmaz."""
+        """Matris hesaplanmışsa ve sinyaller değiştiyse matrisi tazeler."""
+        if self.matris is None or self._calisiyor:
+            return
+        try:
+            x, h = self._saglayici()
+        except KonvolusyonHatasi:
+            return
+        if self._matris_girdisi is None or not (
+            ayni_sinyal(x, self._matris_girdisi[0])
+            and ayni_sinyal(h, self._matris_girdisi[1])
+        ):
+            self.matris_hesapla()
 
     def durdur(self) -> None:
         """Çalışan taramayı durdurur ve pencere kapanışını hazırlar."""

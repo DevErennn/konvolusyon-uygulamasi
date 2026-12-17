@@ -9,6 +9,7 @@ katmanıdır.
 from __future__ import annotations
 
 import tkinter as tk
+import warnings
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -35,7 +36,14 @@ from konvolusyon.sureklizaman import surekli_konvolusyon
 
 from .grafik_panelleri import GrafikPaneli, eksen_bicimlendir, stem_ciz
 from .metinler import METINLER as M
-from .ortak import SinyalSaglayici, hizala_cift
+from .ortak import (
+    SinyalSaglayici,
+    hata_goster,
+    hata_metni,
+    hizala_cift,
+    ondalik_oku,
+    tamsayi_oku,
+)
 
 _BLOK_YONTEMLERI = {
     "Bindirme-toplama": "toplama",
@@ -58,6 +66,8 @@ def _gercek(degerler: np.ndarray) -> np.ndarray:
 def _katsayi(metin: str, ad: str) -> np.ndarray:
     """Virgül/boşlukla ayrılmış katsayı metnini sayı dizisine çevirir."""
     sinyal = metinden_sinyal(metin, ad=ad)
+    if np.iscomplexobj(sinyal.degerler):
+        raise KonvolusyonHatasi(f"{ad} katsayıları gerçek sayı olmalı.")
     return np.asarray(sinyal.degerler, dtype=float)
 
 
@@ -90,8 +100,8 @@ class _AltSekme(ttk.Frame):
         ).grid(row=satir, column=0, sticky="ew", pady=(4, 0))
 
     def _hata(self, exc: Exception) -> None:
-        self.durum.set(str(exc))
-        messagebox.showerror(M["hata"], str(exc), parent=self)
+        self.durum.set(hata_metni(exc))
+        hata_goster(self, exc)
 
     def tema_ayarla(self, tema: str) -> None:
         self._tema = tema
@@ -144,17 +154,12 @@ class BlokluAlt(_AltSekme):
     def _calistir(self) -> None:
         try:
             x, h = self._saglayici()
-            blok = int(self._blok.get().strip())
+            blok = tamsayi_oku(self._blok.get(), M["ek_blok_boyutu"])
             sonuc = bloklu_konvolusyon(x, h, _BLOK_YONTEMLERI[self._yontem.get()], blok)
             dogrudan = konvolusyon(x, h, "vektor")
-            self._y, self._fark, self._fark_indisleri = (
-                sonuc.sinyal,
-                None,
-                None,
-            )
-            _, a, b = hizala_cift(sonuc.sinyal, dogrudan)
+            self._y = sonuc.sinyal
+            self._fark_indisleri, a, b = hizala_cift(sonuc.sinyal, dogrudan)
             self._fark = np.abs(a - b)
-            self._fark_indisleri = np.arange(a.size)
             self._bilgi.set(
                 M["ek_blok_ozet"].format(
                     yontem=sonuc.yontem,
@@ -166,7 +171,7 @@ class BlokluAlt(_AltSekme):
             )
             self.durum.set(M["ek_tamam"])
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -225,12 +230,12 @@ class FarkAlt(_AltSekme):
             b = _katsayi(self._ek_b_degisken.get(), "b")
             a = _katsayi(self._ek_a_degisken.get(), "a")
             x = metinden_sinyal(self._ek_x_degisken.get(), ad="x")
-            uzunluk = int(self._ek_h_uzunluk_degisken.get().strip())
+            uzunluk = tamsayi_oku(self._ek_h_uzunluk_degisken.get(), M["ek_h_uzunluk"])
             self._y = fark_denklemi_coz(b, a, x)
             self._h = durtu_yaniti(b, a, uzunluk)
             self.durum.set(M["ek_tamam"])
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -291,11 +296,13 @@ class BaglantiAlt(_AltSekme):
                 self._heq = paralel_baglanti(self._h1, self._h2)
             else:
                 self._heq = geri_besleme(
-                    self._h1, self._h2, uzunluk=int(self._uzunluk.get().strip())
+                    self._h1,
+                    self._h2,
+                    uzunluk=tamsayi_oku(self._uzunluk.get(), M["ek_uzunluk"]),
                 )
             self.durum.set(M["ek_tamam"])
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -305,14 +312,25 @@ class BaglantiAlt(_AltSekme):
         eksen = self.panel.eksenler[0]
         eksen.clear()
         eksen_bicimlendir(eksen, renk, baslik=M["ek_baglanti_sonuc"], xlabel="n", ylabel="h[n]")
-        if self._h1 is not None:
-            stem_ciz(eksen, self._h1.indisler, _gercek(self._h1.degerler), renk["h"])
-        if self._h2 is not None:
-            stem_ciz(eksen, self._h2.indisler, _gercek(self._h2.degerler), renk["x"])
-        stem_ciz(eksen, self._heq.indisler, _gercek(self._heq.degerler), renk["y"])
+        for sinyal, anahtar, isaret, etiket, bos in (
+            (self._h1, "h", "o", "h1", True),
+            (self._h2, "x", "s", "h2", True),
+            (self._heq, "y", "D", "h_eq", False),
+        ):
+            if sinyal is None:
+                continue
+            cizgi = "--" if bos else "-"
+            stem_ciz(
+                eksen, sinyal.indisler, _gercek(sinyal.degerler), renk[anahtar],
+                cizgi=cizgi, isaret=isaret, boyut=9 if bos else 5, bos=bos,
+            )
+            # Açıklama için boş vekil çizgi: stem parçaları tek etiket taşımaz.
+            eksen.plot(
+                [], [], color=renk[anahtar], linestyle=cizgi, marker=isaret,
+                markerfacecolor="none" if bos else renk[anahtar], label=etiket,
+            )
         eksen.legend(
-            ["h1", "h2", "h_eq"], loc="upper right", fontsize=7, frameon=False,
-            labelcolor=renk["on"],
+            loc="upper right", fontsize=7, frameon=False, labelcolor=renk["on"]
         )
         self.panel.ciz()
 
@@ -350,14 +368,16 @@ class TersAlt(_AltSekme):
         try:
             y = metinden_sinyal(self._y_metni.get(), ad="y")
             h = metinden_sinyal(self._h_metni.get(), ad="h")
-            self._x = dekonvolusyon(y, h)
+            with warnings.catch_warnings(record=True) as uyarilar:
+                warnings.simplefilter("always")
+                self._x = dekonvolusyon(y, h)
             artik = konvolusyon(self._x, h, "vektor")
-            _, a, b = hizala_cift(artik, y)
+            self._artik_indisleri, a, b = hizala_cift(artik, y)
             self._artik = np.abs(a - b)
-            self._artik_indisleri = np.arange(a.size)
-            self.durum.set(M["ek_ters_ozet"].format(fark=float(np.max(self._artik))))
+            metin = M["ek_ters_uyari"] if uyarilar else M["ek_ters_ozet"]
+            self.durum.set(metin.format(fark=float(np.max(self._artik))))
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -408,7 +428,7 @@ class KorelasyonAlt(_AltSekme):
             self._r = normalize_korelasyon(r)
             self.durum.set(M["ek_korelasyon_ozet"].format(n=self._r.uzunluk))
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -430,6 +450,7 @@ class SurekliAlt(_AltSekme):
         self._t: np.ndarray | None = None
         self._y: np.ndarray | None = None
         self._girdiler: tuple[np.ndarray, ...] = ()
+        self._dt = 1.0
         self._insa_et()
 
     def _insa_et(self) -> None:
@@ -457,15 +478,16 @@ class SurekliAlt(_AltSekme):
         try:
             x = metinden_sinyal(self._degiskenler[M["ek_x"]].get(), ad="x")
             h = metinden_sinyal(self._degiskenler[M["ek_h"]].get(), ad="h")
-            dt = float(self._degiskenler[M["ek_dt"]].get().replace(",", "."))
+            dt = ondalik_oku(self._degiskenler[M["ek_dt"]].get(), M["ek_dt"])
             if dt <= 0:
                 raise KonvolusyonHatasi("Örnekleme adımı pozitif olmalı.")
             t, y = surekli_konvolusyon(x.degerler, h.degerler, dt)
             self._t, self._y = t, y
             self._girdiler = (x.degerler, h.degerler)
+            self._dt = dt
             self.durum.set(M["ek_surekli_ozet"].format(dt=dt, n=y.size))
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _yeniden_ciz(self) -> None:
@@ -475,13 +497,33 @@ class SurekliAlt(_AltSekme):
         eksen_giris, eksen_cikis = self.panel.eksenler
         for eksen in self.panel.eksenler:
             eksen.clear()
-        eksen_bicik = eksen_giris
-        eksen_bicimlendir(eksen_bicik, renk, baslik=M["ek_surekli_giris"], xlabel="t", ylabel="x, h")
+        eksen_bicimlendir(
+            eksen_giris, renk, baslik=M["ek_surekli_giris"], xlabel="t", ylabel="x, h"
+        )
         if len(self._girdiler) == 2:
-            eksen_bicik.step(np.arange(self._girdiler[0].size), self._girdiler[0], where="post", color=renk["x"])
-            eksen_bicik.step(np.arange(self._girdiler[1].size), self._girdiler[1], where="post", color=renk["h"])
+            for dizi, anahtar, isaret, etiket, cizgi in zip(
+                self._girdiler, ("x", "h"), ("o", "s"), ("x(k·dt)", "h(k·dt)"),
+                ("-", "--"), strict=True,
+            ):
+                # Modül örnekleri t = k·dt anlarındaki değerler olarak alır
+                # (dikdörtgen kuralı); giriş de bu anlarda örnek olarak çizilir.
+                bos = anahtar == "h"
+                stem_ciz(
+                    eksen_giris, np.arange(dizi.size) * self._dt, dizi,
+                    renk[anahtar], cizgi=cizgi, isaret=isaret,
+                    boyut=8 if bos else 5, bos=bos,
+                )
+                eksen_giris.plot(
+                    [], [], color=renk[anahtar], linestyle=cizgi, marker=isaret,
+                    markerfacecolor="none" if bos else renk[anahtar], label=etiket,
+                )
+            eksen_giris.legend(
+                loc="upper right", fontsize=7, frameon=False, labelcolor=renk["on"]
+            )
         eksen_bicimlendir(eksen_cikis, renk, baslik=M["ek_surekli_cikis"], xlabel="t", ylabel="y(t)")
-        eksen_cikis.plot(self._t, self._y, color=renk["y"], linewidth=1.4)
+        eksen_cikis.plot(
+            self._t, self._y, color=renk["y"], linewidth=1.4, marker="o", markersize=3
+        )
         self.panel.ciz()
 
 
@@ -493,6 +535,7 @@ class SesAlt(_AltSekme):
         self._giris: np.ndarray | None = None
         self._cikis: np.ndarray | None = None
         self._hiz = 8000
+        self._okunan_yol = ""
         self._insa_et()
 
     def _insa_et(self) -> None:
@@ -515,7 +558,7 @@ class SesAlt(_AltSekme):
         ttk.Entry(ust, textvariable=self._parametre, width=6).pack(side="left", padx=(2, 8))
         ttk.Button(ust, text=M["ek_filtrele"], command=self._filtrele).pack(side="left")
         ttk.Button(ust, text=M["ek_kaydet"], command=self._kaydet).pack(side="left", padx=(6, 0))
-        panel = self._panel_olustur(2, 1)
+        panel = self._panel_olustur(2, 2)
         panel.bosalt(M["ek_ses_veri_yok"])
         self._durum_etiketi()
 
@@ -526,30 +569,37 @@ class SesAlt(_AltSekme):
         if yol:
             self._yol.set(yol)
             try:
-                self._giris, self._hiz = wav_oku(yol)
-                self._cikis = None
-                self.durum.set(M["dosya_yuklendi"].format(ad=Path(yol).name, n=self._giris.size))
+                giris = self._wav_yukle()
+                self.durum.set(M["dosya_yuklendi"].format(ad=Path(yol).name, n=giris.size))
                 self._yeniden_ciz()
             except KonvolusyonHatasi as exc:
                 self._hata(exc)
 
+    def _wav_yukle(self) -> np.ndarray:
+        """Yol kutusundaki dosyayı okur; aynı dosya zaten yüklüyse onu verir."""
+        yol = self._yol.get().strip()
+        if not yol:
+            raise KonvolusyonHatasi(M["ek_ses_veri_yok"])
+        if self._giris is None or yol != self._okunan_yol:
+            self._giris, self._hiz = wav_oku(yol)
+            self._okunan_yol = yol
+            self._cikis = None
+        return self._giris
+
     def _filtrele(self) -> None:
-        if self._giris is None:
-            try:
-                self._giris, self._hiz = wav_oku(self._yol.get())
-            except KonvolusyonHatasi as exc:
-                self._hata(exc)
-                return
         try:
-            deger = int(self._parametre.get().strip())
+            giris = self._wav_yukle()
+            deger = tamsayi_oku(self._parametre.get(), M["ek_parametre"])
+            if deger > giris.size:
+                raise KonvolusyonHatasi("Parametre, ses uzunluğundan büyük olamaz.")
             if self._cekirdek.get().startswith("Yankı"):
                 h = yanki_cekirdegi(deger, 0.5)
             else:
                 h = hareketli_ortalama_cekirdegi(deger)
-            self._cikis = fir_filtrele(self._giris, h).degerler
+            self._cikis = fir_filtrele(giris, h).degerler
             self.durum.set(M["ek_ses_ozet"].format(n=self._cikis.size))
             self._yeniden_ciz()
-        except (KonvolusyonHatasi, ValueError) as exc:
+        except (KonvolusyonHatasi, MemoryError) as exc:
             self._hata(exc)
 
     def _kaydet(self) -> None:
@@ -562,8 +612,12 @@ class SesAlt(_AltSekme):
         if not yol:
             return
         try:
-            wav_yaz(yol, self._cikis, self._hiz)
-            self.durum.set(M["sonuc_kaydedildi"].format(yol=yol))
+            tepe = float(np.max(np.abs(self._cikis)))
+            wav_yaz(yol, self._cikis / max(1.0, tepe), self._hiz)
+            self.durum.set(
+                M["sonuc_kaydedildi"].format(yol=yol)
+                + (M["ek_ses_olceklendi"].format(tepe=tepe) if tepe > 1.0 else "")
+            )
         except KonvolusyonHatasi as exc:
             self._hata(exc)
 
@@ -571,14 +625,27 @@ class SesAlt(_AltSekme):
         if self.panel is None or self._giris is None:
             return
         renk = self.panel.renk()
-        eksen_once, eksen_sonra = self.panel.eksenler
-        for eksen in self.panel.eksenler:
-            eksen.clear()
-        eksen_bicimlendir(eksen_once, renk, baslik=M["ek_ses_once"], xlabel="Örnek", ylabel="Genlik")
-        eksen_once.plot(self._giris, color=renk["x"], linewidth=0.8)
-        eksen_bicimlendir(eksen_sonra, renk, baslik=M["ek_ses_sonra"], xlabel="Örnek", ylabel="Genlik")
-        if self._cikis is not None:
-            eksen_sonra.plot(self._cikis, color=renk["y"], linewidth=0.8)
+        once, once_f, sonra, sonra_f = self.panel.eksenler
+        for dalga, spektrum, veri, anahtar, baslik in (
+            (once, once_f, self._giris, "x", M["ek_ses_once"]),
+            (sonra, sonra_f, self._cikis, "y", M["ek_ses_sonra"]),
+        ):
+            dalga.clear()
+            spektrum.clear()
+            eksen_bicimlendir(dalga, renk, baslik=baslik, xlabel="Örnek", ylabel="Genlik")
+            eksen_bicimlendir(
+                spektrum, renk, baslik=M["ek_ses_spektrum"],
+                xlabel="Frekans (Hz)", ylabel="|X(f)|/N",
+            )
+            if veri is None:
+                continue
+            dalga.plot(veri, color=renk[anahtar], linewidth=0.8)
+            spektrum.plot(
+                np.fft.rfftfreq(veri.size, 1.0 / self._hiz),
+                np.abs(np.fft.rfft(veri)) / veri.size,
+                color=renk[anahtar],
+                linewidth=0.8,
+            )
         self.panel.ciz()
 
 

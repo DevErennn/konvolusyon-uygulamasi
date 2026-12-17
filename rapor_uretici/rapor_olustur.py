@@ -29,6 +29,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from docx.text.paragraph import Paragraph
 
 from konvolusyon import (
     Sinyal,
@@ -39,7 +40,7 @@ from konvolusyon import (
     lti_analizi,
     ortam_bilgisi,
 )
-from konvolusyon.sinyaller import dikdortgen, sinus
+from konvolusyon.sinyaller import dikdortgen
 
 from . import ekran_goruntusu, grafik_uret, icerik
 
@@ -113,6 +114,16 @@ def _alan_ekle(paragraf: Any, talimat: str, yer_tutucu: str = "Güncellemek içi
         calistir._r.append(dugum)
 
 
+def _tr_buyuk(metin: str) -> str:
+    """Türkçe kurallarına göre büyük harf (i → İ, ı → I).
+
+    Example:
+        >>> _tr_buyuk("Sinyal işleme")
+        'SİNYAL İŞLEME'
+    """
+    return metin.replace("i", "İ").replace("ı", "I").upper()
+
+
 def _hucce_arka_plani(hucre: Any, dolgu: str) -> None:
     tc_pr = hucre._tc.get_or_add_tcPr()
     golge = OxmlElement("w:shd")
@@ -122,16 +133,68 @@ def _hucce_arka_plani(hucre: Any, dolgu: str) -> None:
     tc_pr.append(golge)
 
 
+_MATEMATIK = re.compile(r"(\^\{[^{}]*\}|_\{[^{}]*\}|\^[A-Za-z0-9]+)")
+
+
+def matematik_parcalari(metin: str) -> list[tuple[str, str | None]]:
+    """Metni düz, üst simge ve alt simge parçalarına ayırır.
+
+    ``^{...}`` ve ``_{...}`` her zaman, köşeli parantezsiz ``^n`` gibi kısa
+    üsler de üst simge sayılır. Parantezsiz alt çizgiye dokunulmaz; böylece
+    ``sum_abs_h`` gibi kod adları bozulmaz.
+
+    Example:
+        >>> matematik_parcalari("Σ_{k=0}^{n} a^k x")
+        [('Σ', None), ('k=0', 'alt'), ('n', 'ust'), (' a', None), ('k', 'ust'), (' x', None)]
+        >>> matematik_parcalari("sum_abs_h")
+        [('sum_abs_h', None)]
+    """
+    parcalar: list[tuple[str, str | None]] = []
+    for parca in _MATEMATIK.split(metin):
+        if not parca:
+            continue
+        if parca.startswith("^{") or parca.startswith("_{"):
+            parcalar.append((parca[2:-1], "ust" if parca[0] == "^" else "alt"))
+        elif parca.startswith("^") and len(parca) > 1:
+            parcalar.append((parca[1:], "ust"))
+        else:
+            parcalar.append((parca, None))
+    return parcalar
+
+
+def yaz(
+    paragraf: Any,
+    metin: str,
+    *,
+    yazi_tipi: str | None = None,
+    boyut: float | None = None,
+    kalin: bool | None = None,
+    italik: bool | None = None,
+) -> None:
+    """Metni üst/alt simgeleri Word biçimine çevirerek paragrafa ekler."""
+    for parca, tur in matematik_parcalari(metin):
+        calistir = paragraf.add_run(parca)
+        if tur == "ust":
+            calistir.font.superscript = True
+        elif tur == "alt":
+            calistir.font.subscript = True
+        if yazi_tipi is not None:
+            calistir.font.name = yazi_tipi
+        if boyut is not None:
+            calistir.font.size = Pt(boyut)
+        if kalin is not None:
+            calistir.bold = kalin
+        if italik is not None:
+            calistir.italic = italik
+
+
 def _hucce_yaz(hucre: Any, metin: str, kalin: bool = False, boyut: float = 9.0) -> None:
     hucre.text = ""
     paragraf = hucre.paragraphs[0]
     paragraf.alignment = WD_ALIGN_PARAGRAPH.CENTER
     paragraf.paragraph_format.space_after = Pt(0)
     paragraf.paragraph_format.line_spacing = 1.0
-    calistir = paragraf.add_run(metin)
-    calistir.bold = kalin
-    calistir.font.name = YAZI_TIPI
-    calistir.font.size = Pt(boyut)
+    yaz(paragraf, metin, yazi_tipi=YAZI_TIPI, boyut=boyut, kalin=kalin)
 
 
 # ----------------------------------------------------------------------
@@ -146,6 +209,8 @@ class Rapor:
         self.tablolar: list[tuple[str, str]] = []
         self.sekil_ankraj: Any = None
         self.tablo_ankraj: Any = None
+        self.degiskenler: dict[str, str] = {}
+        """``⟨AD⟩`` biçimindeki yer tutucuların değerleri (test sayısı vb.)."""
         self._stiller()
         self._ilk_bolum()
 
@@ -238,7 +303,7 @@ class Rapor:
         doc.core_properties.subject = "Ayrık zamanlı konvolüsyon ve LTI sistem analizi"
         doc.core_properties.author = "[Ad Soyad]"
         doc.core_properties.keywords = "konvolüsyon, LTI, ayrık zaman, FFT, Toeplitz"
-        doc.core_properties.comments = "Sinyaller ve Sistemler dönem projesi raporu"
+        doc.core_properties.comments = f"{icerik.DERS_ADI} dersi dönem projesi raporu"
 
     def _ilk_bolum(self) -> None:
         bolum = self.doc.sections[0]
@@ -246,24 +311,43 @@ class Rapor:
         bolum.different_first_page_header_footer = True
 
     # -- temel yazım ---------------------------------------------------
-    def on_baslik(self, metin: str) -> None:
-        self.doc.add_paragraph(metin, style="OnBaslik")
+    def on_baslik(self, metin: str, yeni_sayfa: bool = False) -> None:
+        paragraf = self.doc.add_paragraph(metin, style="OnBaslik")
+        # Ayrı bir sayfa sonu paragrafı, önceki sayfa tam dolduğunda kendi
+        # başına boş bir sayfa açar; "öncesinde sayfa sonu" bunu yapmaz.
+        paragraf.paragraph_format.page_break_before = yeni_sayfa
 
     def baslik(self, metin: str, seviye: int = 1) -> None:
-        self.doc.add_heading(metin, level=seviye)
+        yaz(self.doc.add_heading("", level=seviye), metin)
+
+    def doldur(self, metin: str) -> str:
+        """Metindeki ``⟨AD⟩`` yer tutucularını gerçek değerlerle değiştirir."""
+        for ad, deger in self.degiskenler.items():
+            metin = metin.replace(f"⟨{ad}⟩", deger)
+        kalan = re.findall(r"⟨[A-Z_]+⟩", metin)
+        if kalan:
+            raise ValueError(f"Doldurulmamış yer tutucu: {kalan}")
+        return metin
 
     def paragraf(self, metin: str) -> None:
+        metin = self.doldur(metin)
         paragraf = self.doc.add_paragraph()
+        self._satir_ici(paragraf, metin)
+
+    @staticmethod
+    def _satir_ici(paragraf: Any, metin: str) -> None:
+        """``...`` arasını kod yazı tipiyle, matematiği simgelerle yazar."""
         parcalar = metin.replace("``", "`").split("`")
         for i, parca in enumerate(parcalar):
             if not parca:
                 continue
-            calistir = paragraf.add_run(parca)
             if i % 2 == 1:
-                calistir.font.name = KOD_TIPI
-                calistir.font.size = Pt(10.5)
+                yaz(paragraf, parca, yazi_tipi=KOD_TIPI, boyut=10.5)
+            else:
+                yaz(paragraf, parca)
 
     def metin(self, blok: str) -> None:
+        blok = self.doldur(blok)
         for parca in blok.strip().split("\n\n"):
             parca = parca.strip()
             if not parca:
@@ -284,11 +368,10 @@ class Rapor:
                 yeni.paragraph_format.line_spacing = 1.15
                 yeni.paragraph_format.space_before = Pt(2)
                 yeni.paragraph_format.space_after = Pt(8)
-                calistir = yeni.add_run()
                 for i, satir in enumerate(temiz):
-                    calistir.add_text(satir)
+                    yaz(yeni, satir)
                     if i != len(temiz) - 1:
-                        calistir.add_break(WD_BREAK.LINE)
+                        yeni.add_run().add_break(WD_BREAK.LINE)
                 continue
             if parca.startswith("- "):
                 self.madde(parca[2:].strip())
@@ -297,17 +380,11 @@ class Rapor:
 
     def madde(self, metin: str) -> None:
         paragraf = self.doc.add_paragraph(style="List Bullet")
-        parcalar = metin.replace("``", "`").split("`")
-        for i, parca in enumerate(parcalar):
-            if not parca:
-                continue
-            calistir = paragraf.add_run(parca)
-            if i % 2 == 1:
-                calistir.font.name = KOD_TIPI
-                calistir.font.size = Pt(10.5)
+        self._satir_ici(paragraf, self.doldur(metin))
 
     def denklem(self, metin: str) -> None:
-        paragraf = self.doc.add_paragraph(metin, style="Denklem")
+        paragraf = self.doc.add_paragraph(style="Denklem")
+        yaz(paragraf, metin)
         paragraf.paragraph_format.keep_with_next = True
 
     def sayfa_sonu(self) -> None:
@@ -321,8 +398,10 @@ class Rapor:
         paragraf.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraf.paragraph_format.space_before = Pt(6)
         paragraf.paragraph_format.space_after = Pt(2)
+        # Şekil ile altyazısı farklı sayfalara bölünmesin.
+        paragraf.paragraph_format.keep_with_next = True
         paragraf.add_run().add_picture(str(yol), width=Cm(genislik))
-        self.doc.add_paragraph(f"Şekil {numara}: {altyazi}", style="Sekil Altyazi")
+        yaz(self.doc.add_paragraph(style="Sekil Altyazi"), f"Şekil {numara}: {altyazi}")
         self.sekiller.append((numara, altyazi))
 
     def tablo(
@@ -338,7 +417,7 @@ class Rapor:
         altyazi_paragraf = self.doc.add_paragraph(style="Tablo Altyazi")
         kalin = altyazi_paragraf.add_run(f"Tablo {numara}: ")
         kalin.bold = True
-        altyazi_paragraf.add_run(altyazi)
+        yaz(altyazi_paragraf, altyazi)
         altyazi_paragraf.paragraph_format.keep_with_next = True
         self.tablolar.append((numara, altyazi))
 
@@ -393,10 +472,11 @@ class Rapor:
         doc = self.doc
         for _ in range(2):
             doc.add_paragraph()
-        self._kapak_satiri("[ÜNİVERSİTE ADI]", 15, True)
-        self._kapak_satiri("[FAKÜLTE / BÖLÜM]", 13, False)
+        k = icerik.KAPAK
+        self._kapak_satiri(k["universite"], 15, True)
+        self._kapak_satiri(k["bolum"], 13, False)
         doc.add_paragraph()
-        self._kapak_satiri("SİNYALLER VE SİSTEMLER", 13, True)
+        self._kapak_satiri(_tr_buyuk(icerik.DERS_ADI), 13, True)
         self._kapak_satiri("DÖNEM PROJESİ", 12, False)
         doc.add_paragraph()
         self._kapak_satiri("KONVOLÜSYON LABORATUVARI", 22, True)
@@ -406,13 +486,13 @@ class Rapor:
         for _ in range(2):
             doc.add_paragraph()
         self._kapak_satiri("Hazırlayan", 11, False)
-        self._kapak_satiri("[Ad Soyad]", 13, True)
-        self._kapak_satiri("Öğrenci No: [Öğrenci No]", 12, False)
+        self._kapak_satiri(k["ad_soyad"], 13, True)
+        self._kapak_satiri(f"Öğrenci No: {k['ogrenci_no']}", 12, False)
         doc.add_paragraph()
-        self._kapak_satiri("Danışman", 11, False)
-        self._kapak_satiri("[Öğretim Üyesi]", 12, True)
+        self._kapak_satiri("Ders Sorumlusu", 11, False)
+        self._kapak_satiri(k["danisman"], 12, True)
         doc.add_paragraph()
-        self._kapak_satiri("[Teslim Tarihi]", 12, False)
+        self._kapak_satiri(k["tarih"], 12, False)
 
     def _kapak_satiri(self, metin: str, boyut: float, kalin: bool) -> None:
         paragraf = self.doc.add_paragraph()
@@ -431,36 +511,28 @@ class Rapor:
 
         self.on_baslik("BEYAN")
         self.metin(icerik.BEYAN)
-        self.sayfa_sonu()
 
-        self.on_baslik("YAPAY ZEKA KULLANIM BEYANI")
+        self.on_baslik("YAPAY ZEKA KULLANIM BEYANI", yeni_sayfa=True)
         self.metin(icerik.YAPAY_ZEKA)
-        self.sayfa_sonu()
 
-        self.on_baslik("ÖZET")
+        self.on_baslik("ÖZET", yeni_sayfa=True)
         self.metin(icerik.OZET)
-        self.sayfa_sonu()
 
-        self.on_baslik("ABSTRACT")
+        self.on_baslik("ABSTRACT", yeni_sayfa=True)
         self.metin(icerik.ABSTRACT)
-        self.sayfa_sonu()
 
-        self.on_baslik("İÇİNDEKİLER")
+        self.on_baslik("İÇİNDEKİLER", yeni_sayfa=True)
         paragraf = self.doc.add_paragraph()
         _alan_ekle(paragraf, 'TOC \\o "1-3" \\h \\z \\u')
-        self.sayfa_sonu()
 
-        self.on_baslik("ŞEKİLLER LİSTESİ")
+        self.on_baslik("ŞEKİLLER LİSTESİ", yeni_sayfa=True)
         self.sekil_ankraj = self.doc.add_paragraph("")
-        self.sayfa_sonu()
 
-        self.on_baslik("TABLOLAR LİSTESİ")
+        self.on_baslik("TABLOLAR LİSTESİ", yeni_sayfa=True)
         self.tablo_ankraj = self.doc.add_paragraph("")
-        self.sayfa_sonu()
 
-        self.on_baslik("SİMGELER VE KISALTMALAR")
+        self.on_baslik("SİMGELER VE KISALTMALAR", yeni_sayfa=True)
         self._simgeler_tablosu()
-        self.sayfa_sonu()
 
     def _simgeler_tablosu(self) -> None:
         satirlar = (
@@ -474,7 +546,7 @@ class Rapor:
             ("h_eq", "Eşdeğer dürtü yanıtı", "—"),
             ("FIR / IIR", "Sonlu / sonsuz dürtü yanıtlı sistem", "—"),
             ("BIBO", "Sınırlı giriş–sınırlı çıkış kararlılığı", "—"),
-            ("DTFT / DFT", "Ayrık zamanlı Fourier dönüşümü / dönüşümü", "—"),
+            ("DTFT / DFT", "Ayrık zamanlı Fourier dönüşümü / Ayrık Fourier dönüşümü", "—"),
             ("FFT", "Hızlı Fourier dönüşümü", "—"),
             ("OLA / OLS", "Bindirme-toplama / bindirme-saklama", "—"),
             ("WAV", "Dalga biçimi ses dosyası", "—"),
@@ -500,14 +572,16 @@ class Rapor:
         if self.sekil_ankraj is not None:
             self.sekil_ankraj.text = ""
             for numara, altyazi in self.sekiller:
-                self.sekil_ankraj.insert_paragraph_before(
-                    f"Şekil {numara}: {altyazi}", style="Liste"
+                yaz(
+                    self.sekil_ankraj.insert_paragraph_before(style="Liste"),
+                    f"Şekil {numara}: {altyazi}",
                 )
         if self.tablo_ankraj is not None:
             self.tablo_ankraj.text = ""
             for numara, altyazi in self.tablolar:
-                self.tablo_ankraj.insert_paragraph_before(
-                    f"Tablo {numara}: {altyazi}", style="Liste"
+                yaz(
+                    self.tablo_ankraj.insert_paragraph_before(style="Liste"),
+                    f"Tablo {numara}: {altyazi}",
                 )
 
     def govdeye_gec(self) -> None:
@@ -516,7 +590,32 @@ class Rapor:
         _kenar_bosluklari(bolum)
         _sayfa_numarasi(bolum, "decimal", 1)
 
+    def _sayfa_sonlarini_duzelt(self) -> None:
+        """Yalnız sayfa sonu içeren paragrafları "öncesinde sayfa sonu"na çevirir.
+
+        Ayrı bir sayfa sonu paragrafı, önceki sayfa tam dolduğunda kendi başına
+        yeni bir sayfaya taşar ve boş bir sayfa oluşturur. Sonraki öğe bir
+        paragrafsa sayfa sonu onun özelliği yapılır; tabloysa dokunulmaz.
+        """
+        govde = self.doc.element.body
+        for p in list(govde.iterchildren(qn("w:p"))):
+            kirilmalar = p.findall(f".//{qn('w:br')}")
+            if (
+                len(kirilmalar) != 1
+                or kirilmalar[0].get(qn("w:type")) != "page"
+                or "".join(p.itertext()).strip()
+                or p.find(f".//{qn('w:sectPr')}") is not None
+            ):
+                continue
+            sonraki = p.getnext()
+            if sonraki is None or sonraki.tag != qn("w:p"):
+                continue
+            # API, öğeyi şemanın istediği sıraya yerleştirir.
+            Paragraph(sonraki, self.doc._body).paragraph_format.page_break_before = True
+            govde.remove(p)
+
     def kaydet(self, yol: Path) -> Path:
+        self._sayfa_sonlarini_duzelt()
         self.doc.save(str(yol))
         return yol
 
@@ -878,10 +977,18 @@ def _ornekler(rapor: Rapor, bilgi: dict[str, Any]) -> None:
     genlik = bilgi["sinus_genlik"]
     rapor.tablo(
         "5.3",
-        "10 örnekli hareketli ortalamanın iki farklı frekanstaki ölçülen genlik oranı.",
-        ("Normalize frekans f", "Ölçülen genlik oranı"),
-        ((float(f), float(g)) for f, g in genlik.items()),
-        genislikler=(6.0, 6.0),
+        "10 örnekli hareketli ortalamanın normalize genlik oranı (kalıcı bölge, 9 ≤ n ≤ 79).",
+        ("Normalize frekans f", "Ölçülen |y|/(M·|x|)", "Kuramsal |sin(πfM)/(M sin(πf))|"),
+        (
+            (f"{float(f):.2f}", f"{olculen:.4f}", f"{kuramsal:.4f}")
+            for f, (olculen, kuramsal) in genlik.items()
+        ),
+        genislikler=(4.0, 5.0, 6.0),
+        not_=(
+            "Ölçülen değer sonlu (80 örnekli) sinüsün örneklenmiş tepesinden "
+            "alındığı için kuramsal değerden binde birkaç sapabilir; f = 0,20'de "
+            "kalan değer kayan nokta yuvarlamasıdır."
+        ),
     )
     rapor.sekil(
         bilgi["sinus"],
@@ -975,7 +1082,8 @@ def _lti(rapor: Rapor, bilgi: dict[str, Any]) -> None:
     satirlar = []
     for anahtar, ad in (
         ("hareketli_ortalama", "Hareketli ortalama"),
-        ("iir", "0,8^n u[n] (kesik)"),
+        ("iir", "0,8^n u[n] (40 örnek)"),
+        ("iir_kisa", "0,8^n u[n] (20 örnek)"),
         ("fark_alici", "Fark alıcı"),
     ):
         ozet = lti[anahtar]
@@ -985,7 +1093,7 @@ def _lti(rapor: Rapor, bilgi: dict[str, Any]) -> None:
                 "Evet" if ozet["nedensel"] else "Hayır",
                 "Evet" if ozet["kararli"] else "Hayır",
                 f"{float(ozet['sum_abs_h']):.4g}",
-                "FIR" if ozet["fir"] else "IIR*",
+                str(ozet["sinif"]),
                 "Evet" if ozet["belleksiz"] else "Hayır",
                 f"{complex(ozet['dc_kazanci']).real:.4g}",
                 f"{complex(ozet['nyquist_kazanci']).real:.4g}",
@@ -994,11 +1102,26 @@ def _lti(rapor: Rapor, bilgi: dict[str, Any]) -> None:
         )
     rapor.tablo(
         "6.1",
-        "Üç LTI sistemin analiz özeti (* kesik dizi nedeniyle FIR gibi temsil edilir).",
-        ("Sistem", "Nedensel", "Kararlı", "Σ|h|", "Tür", "Belleksiz", "DC", "Nyquist", "Filtre türü"),
+        "İncelenen LTI sistemlerin yazılımın ürettiği analiz özeti.",
+        ("Sistem", "Nedensel", "Kararlı", "Σ|h|", "Sınıf", "Belleksiz", "DC", "Nyquist", "Filtre türü"),
         satirlar,
-        genislikler=(3.0, 1.6, 1.6, 1.8, 1.4, 1.8, 1.5, 1.7, 3.0),
+        genislikler=(2.8, 1.5, 1.5, 1.6, 2.6, 1.6, 1.3, 1.5, 2.2),
         boyut=7.8,
+    )
+    uzun, kisa = lti["iir"], lti["iir_kisa"]
+    rapor.paragraf(
+        "Kesme denetimi, dizinin son örneğinin en büyük örneğe oranına bakar ve "
+        "bu oran 10⁻³'ü aşıyorsa uyarı verir. 40 örnekte kesilen 0,8ⁿ dizisinin son "
+        f"örneği 0,8³⁹ ≈ {0.8 ** 39:.1e} olduğundan eşiğin altında kalır; kesme "
+        "etkisi ihmal edilebilir olduğundan yazılım sistemi sonlu dizi olarak "
+        f"\"{uzun['sinif']}\" sınıfına koyar ve Σ|h| = "
+        f"{float(uzun['sum_abs_h']):.4f} değeri kuramsal değer 5'e çok yakındır. Aynı dizi "
+        f"20 örnekte kesildiğinde son örnek 0,8¹⁹ ≈ {0.8 ** 19:.3f} olur; yazılım "
+        f"\"{kisa['sinif']}\" sınıflandırması ve şu uyarıyı üretir: "
+        f"\"{kisa['kesme_uyarisi']}\" Bu durumda Σ|h| = "
+        f"{float(kisa['sum_abs_h']):.4f} olup kuramsal değerden yaklaşık "
+        f"%{(1 - float(kisa['sum_abs_h']) / 5) * 100:.1f} küçüktür; DC kazancı da "
+        "aynı oranda eksik hesaplanır."
     )
     rapor.sekil(
         grafik_uret.CIKTI / "sekil_lti_hareketli_ortalama.png",
@@ -1008,7 +1131,7 @@ def _lti(rapor: Rapor, bilgi: dict[str, Any]) -> None:
     rapor.sekil(
         grafik_uret.CIKTI / "sekil_lti_iir.png",
         "6.2",
-        "0,8^n u[n] kesik üstel sistemin dürtü, basamak, genlik ve faz yanıtları.",
+        "40 örnekte kesilmiş 0,8^n u[n] sisteminin dürtü, basamak, genlik ve faz yanıtları.",
     )
     rapor.sekil(
         grafik_uret.CIKTI / "sekil_lti_fark_alici.png",
@@ -1021,10 +1144,10 @@ def _lti(rapor: Rapor, bilgi: dict[str, Any]) -> None:
         "Hareketli ortalama sisteminin giriş-çıkış benzetimi.",
     )
     rapor.paragraf(
-        "Şekil 6.4'te, iki farklı frekans bileşeni içeren bir giriş sinyali "
-        "beş örnekli hareketli ortalamaya uygulanmıştır. Yüksek frekanslı "
-        "bileşenin genliği belirgin biçimde azalırken düşük frekanslı bileşen "
-        "korunmuştur. Bu gözlem, sistemin alçak geçiren karakterini zaman "
+        "Şekil 6.4'te, normalize frekansları 0,02 ve 0,25 olan iki bileşen "
+        "içeren bir giriş sinyali beş örnekli hareketli ortalamaya "
+        "uygulanmıştır. 0,25 bileşeninin genliği |sin(5π·0,25)/(5 sin(π·0,25))| "
+        "≈ 0,2 oranına düşerken 0,02 bileşeni ≈ 0,98 oranında korunmuştur. Bu gözlem, sistemin alçak geçiren karakterini zaman "
         "alanında doğrulamaktadır."
     )
 
@@ -1060,20 +1183,22 @@ def _performans(rapor: Rapor, bilgi: dict[str, Any]) -> None:
     assert isinstance(satirlar, list)
     yontemler = ("dogrudan", "vektor", "toeplitz", "dairesel", "fft")
     uzunluklar = sorted({int(s["n"]) for s in satirlar})
+    perf = bilgi["performans_ozet"]
     tablo_satirlari = []
     for n in uzunluklar:
-        satir: list[float] = [float(n)]
+        satir: list[object] = [n]
         for yontem in yontemler:
             deger = next(
                 float(s["medyan_ms"])
                 for s in satirlar
                 if int(s["n"]) == n and s["yontem"] == yontem
             )
-            satir.append(deger)
+            isaret = "*" if perf["en_hizli"][n] == yontem else ""
+            satir.append(f"{deger:.4g}{isaret}")
         tablo_satirlari.append(tuple(satir))
     rapor.tablo(
         "8.1",
-        "L = N = M için beş yöntemin medyan süreleri (ms, 5 tekrar).",
+        "L = N = M için beş yöntemin medyan süreleri (ms, 5 tekrar; her satırda en hızlı yöntem * ile işaretli).",
         ("L", "Doğrudan", "Vektör", "Toeplitz", "Dairesel", "FFT"),
         tablo_satirlari,
         genislikler=(2.2, 2.9, 2.9, 2.9, 2.9, 2.9),
@@ -1085,11 +1210,37 @@ def _performans(rapor: Rapor, bilgi: dict[str, Any]) -> None:
         "8.1",
         "Beş yöntemin log-log ölçekte ölçülen süreleri ve teorik kılavuz eğriler.",
     )
+    adlar = {
+        "dogrudan": "doğrudan toplam",
+        "vektor": "vektörleştirilmiş",
+        "toeplitz": "Toeplitz",
+        "dairesel": "dairesel",
+        "fft": "FFT",
+    }
+    kisa_kazanan = sorted(
+        {adlar[perf["en_hizli"][n]] for n in perf["uzunluklar"] if perf["fft_esik"] is None or n < perf["fft_esik"]}
+    )
+    if perf["fft_esik"] is not None:
+        esik_cumlesi = (
+            f"Bu ölçümde FFT, L ≥ {perf['fft_esik']} için tüm uzunluklarda en hızlı "
+            "yöntemdir"
+            + (
+                f"; daha kısa sinyallerde en hızlı yöntem {', '.join(kisa_kazanan)} olmuştur. "
+                if kisa_kazanan
+                else ". "
+            )
+        )
+    else:
+        esik_cumlesi = "Bu ölçümde FFT, en büyük uzunlukta bile en hızlı yöntem olmamıştır. "
     rapor.paragraf(
-        f"Ölçülen verilerde FFT'nin doğrudan toplamı geçtiği eşik yaklaşık "
-        f"{bilgi['kesisim']:.0f} örnek olarak bulunmuştur. Bu değer, kullanılan "
-        "donanıma ve uygulama ayrıntılarına göre değişebilir; ancak eğilim, "
-        "FFT'nin büyük sinyallerde neden tercih edildiğini açıkça gösterir."
+        esik_cumlesi
+        + f"L = {perf['son']} için doğrudan toplam FFT'den yaklaşık "
+        f"{perf['dogrudan_fft_orani']:.0f} kat, vektörleştirilmiş yöntem ise yaklaşık "
+        f"{perf['vektor_fft_orani']:.0f} kat yavaştır. Uzunluk iki katına çıktığında "
+        f"doğrudan toplamın süresi {perf['dogrudan_buyume']:.1f} kat artmıştır; bu, "
+        "O(L²) karmaşıklığın beklediği 4 katla uyumludur. Kısa sinyallerdeki sıralama "
+        "milisaniyenin onda biri mertebesindeki sürelere dayandığından ölçüm "
+        "gürültüsüne duyarlıdır; büyük uzunluklardaki fark ise belirgindir."
     )
     ortam = ortam_bilgisi()
     rapor.tablo(
@@ -1186,7 +1337,7 @@ def _katman_c(rapor: Rapor, bilgi: dict[str, Any]) -> None:
     rapor.sekil(
         bilgi["fark"],
         "10.3",
-        "Birinci derece fark denkleminin dürtü ve basamak yanıtı.",
+        "Birinci derece fark denkleminin dürtü yanıtı; basamak yanıtının yinelemeyle ve h * u konvolüsyonuyla karşılaştırılması.",
     )
     rapor.sekil(
         bilgi["baglanti"],
@@ -1244,10 +1395,11 @@ def _kaynakca(rapor: Rapor) -> None:
         "NumPy Developers. (2026). NumPy Documentation (Version 2.5). https://numpy.org/doc/",
         "Matplotlib Development Team. (2026). Matplotlib Documentation (Version 3.11). https://matplotlib.org/stable/",
         "python-docx Developers. (2026). python-docx Documentation. https://python-docx.readthedocs.io/",
-        "IEEE. (2026). IEEE Editorial Style Manual for Authors. https://journals.ieeeauthorcenter.ieee.org/",
     )
     for kaynak in kaynaklar:
         paragraf = rapor.doc.add_paragraph(kaynak)
+        # İki yana yaslama uzun bağlantılarda sözcük aralarını açar.
+        paragraf.alignment = WD_ALIGN_PARAGRAPH.LEFT
         paragraf.paragraph_format.left_indent = Cm(1.0)
         paragraf.paragraph_format.first_line_indent = Cm(-1.0)
         paragraf.paragraph_format.line_spacing = 1.15
@@ -1323,25 +1475,25 @@ def _ekler(rapor: Rapor) -> None:
 
 
 KULLANIM_KILAVUZU = """
-Uygulamayı çalıştırmak için proje dizininde ``python main.py`` komutu kullanılır. Uygulama açıldığında altı ana sekme görülür. İlk sekmede iki sinyalin kaynağı seçilir: "Elle", "Hazır sinyal", "İfade" veya "Dosyadan". Elle girişte değerler virgül, noktalı virgül, boşluk veya satır sonuyla ayrılabilir. Ondalık ayırıcı olarak nokta veya virgül kullanılabilir; ``1,5; 2,5`` iki değer, ``1.5`` tek değerdir. Orijin işareti için ``{1, 2, [3], 4}`` biçimi kullanılabilir; burada ``[3]`` n=0 konumunu belirtir.
+Uygulamayı çalıştırmak için proje dizininde ``python main.py`` komutu kullanılır. Uygulama açıldığında altı ana sekme görülür. İlk sekmede iki sinyalin kaynağı seçilir: "Elle", "Hazır sinyal", "İfade" veya "Dosyadan". Elle girişte değerler virgül, noktalı virgül, boşluk veya satır sonuyla ayrılabilir. Ondalık ayırıcı olarak nokta kullanılması önerilir. Virgül ondalık ayırıcı olarak yalnızca değerler noktalı virgülle veya boşlukla ayrıldığında kabul edilir: ``1,5; 2,5`` ve ``1,5 2,5`` iki değerdir (1,5 ve 2,5); ``1,5`` ise iki değerdir (1 ve 5). Orijin işareti için ``{1, 2, [3], 4}`` biçimi kullanılabilir; burada ``[3]`` n=0 konumunu belirtir.
 
-Sinyal girişinin altındaki başlangıç indeksi ve uzunluk alanları, hazır sinyaller için destek aralığını belirler. "Hazır sinyal" seçildiğinde sinyal türüne göre parametre alanları görünür. "İfade" seçildiğinde ``n`` değişkeni ve ``sin, cos, exp, log, sqrt, abs, sign, floor, ceil, where`` fonksiyonları kullanılabilir; ``pi``, ``e`` ve ``j`` sabitleri tanımlıdır. Örnek: ``0.5**n * (n >= 0)``.
+Sinyal girişinin altındaki başlangıç indeksi ve uzunluk alanları, hazır sinyaller için destek aralığını belirler. "Hazır sinyal" seçildiğinde sinyal türüne göre parametre alanları görünür. "İfade" seçildiğinde ``n`` değişkeni ve ``sin, cos, tan, exp, log, sqrt, abs, sign, floor, ceil, where, heaviside, minimum, maximum`` fonksiyonları kullanılabilir; ``pi``, ``e`` ve ``j`` sabitleri tanımlıdır. Karşılaştırmalar 1 veya 0 değerini verir; üs için ``**`` kullanılır. Örnek: ``0.5**n * (n >= 0)``.
 
-Yöntem açılır listesinden beş yöntemden biri veya "Otomatik" seçilir. "Hesapla" düğmesine basıldığında sonuç üç grafikte ve sonuç tablosunda gösterilir. Durum çubuğunda yöntem, süre, uzunluklar, başlangıç/bitiş indeksleri, maksimum değer ve konumu, toplam ve enerji yer alır. Uzun hesaplamalarda "İptal" düğmesi kullanılabilir. "Temizle" girişleri ve sonuçları sıfırlar; "x ↔ h" iki sinyali yer değiştirir.
+Yöntem açılır listesinden beş yöntemden biri veya "Otomatik" seçilir. "Hesapla" düğmesine basıldığında sonuç üç grafikte ve sonuç tablosunda gösterilir. Durum çubuğunda yöntem, süre, uzunluklar, başlangıç/bitiş indeksleri, maksimum değer ve konumu, toplam ve enerji yer alır. Uzun hesaplamalarda "İptal" düğmesi kullanılabilir. "Temizle" girişleri ve sonuçları sıfırlar; "x ↔ h" iki sinyali, kaynak türleri (elle, hazır, ifade, dosya) korunarak yer değiştirir. Hesaplamadan sonra girişler değiştirilirse durum çubuğu, gösterilen y[n]'in önceki girişe ait olduğunu belirtir; oturum kaydedilirken bu eski sonuç dosyaya yazılmaz.
 
-Adım Adım sekmesi, flip-and-slide animasyonunu gösterir. "Oynat/Duraklat", "İleri", "Geri", "Sıfırla" düğmeleri ve hız kaydırıcısı ile animasyon denetlenir. Belirli bir n değerine atlamak için ilgili alan kullanılır. Üst grafikte x[k] ve h[n-k], orta grafikte çarpım terimleri, alt grafikte tamamlanan y[n] noktaları görülür. Sayısal döküm, her adımda toplamı adım adım gösterir.
+Adım Adım sekmesi, flip-and-slide animasyonunu gösterir. "Oynat/Duraklat", "İleri", "Geri", "Sıfırla" düğmeleri ve hız kaydırıcısı (sağa çekmek hızlandırır) ile animasyon denetlenir. "Tabloyla göster" düğmesi, x ve h'nin çarpım tablosunu ve köşegen toplamlarını ayrı bir pencerede gösterir. Belirli bir n değerine atlamak için ilgili alan kullanılır. Üst grafikte x[k] ve h[n-k], orta grafikte çarpım terimleri, alt grafikte tamamlanan y[n] noktaları görülür. Sayısal döküm, her adımda toplamı adım adım gösterir.
 
 Özellikler sekmesinde üçüncü sinyal ``g`` girilir ve "Hepsini Doğrula" düğmesine basılır. On bir özellik için maksimum fark ve geçme durumu tabloda listelenir. Bir satır seçildiğinde iki tarafın karşılaştırması ve fark grafiği çizilir; sağdaki panelde kısa kanıt özeti görünür.
 
-LTI Analizi sekmesi, ana sekmedeki ``h`` sinyalini sistem dürtü yanıtı olarak alır. "Yenile" düğmesi özeti ve grafikleri günceller. Giriş sinyali alanına bir dizi girilerek sistem çıkışı konvolüsyonla hesaplanır ve girişle birlikte çizilir. Nedensellik, kararlılık, FIR/IIR, belleksizlik, DC/Nyquist kazancı ve filtre türü özet kutusunda görünür.
+LTI Analizi sekmesi, ana sekmedeki ``h`` sinyalini sistem dürtü yanıtı olarak alır; sekmeye her geçildiğinde sinyal değiştiyse analiz kendiliğinden yenilenir. "h'yi Al" ve "Yeniden Çiz" düğmeleri analizi elle yeniler; "|H| ölçeği" kutusu genlik grafiğini doğrusal veya dB yapar. "Giriş x[n]" alanına bir dizi girilip "Çıkışı Hesapla"ya basıldığında sistem çıkışı konvolüsyonla hesaplanır; alan boşsa ana sekmedeki x[n] kullanılır. Nedensellik, kararlılık, FIR/IIR, belleksizlik, DC/Nyquist kazancı ve filtre türü özet kutusunda görünür.
 
-Karşılaştırma sekmesi, beş yöntemin ikili fark matrisini gösterir. "Tara" düğmesi, seçilen uzunluk aralığında performans taraması başlatır; sonuçlar tablo ve log-log grafikte gösterilir. Tarama sırasında "İptal" düğmesi kullanılabilir. Ölçümler makineye bağlıdır.
+Karşılaştırma sekmesi, "Matrisi Hesapla" düğmesiyle beş yöntemin ikili fark matrisini gösterir. "Ölçümü Başlat" düğmesi, girilen başlangıç, bitiş ve adım değerleriyle performans taraması başlatır; sonuçlar log-log grafikte gösterilir. Tarama sırasında "İptal" düğmesi kullanılabilir. Ölçümler makineye bağlıdır.
 
-Ek Araçlar sekmesinde sekiz alt sekme bulunur: Bloklu, Fark Denklemi, Bağlantılar, Ters Konvolüsyon, Korelasyon, Sürekli Zaman, Ses ve 2B Görüntü. Bloklu alt sekmesi ana ekrandaki sinyalleri kullanır; diğerleri kendi giriş alanlarına sahiptir. Ses alt sekmesinde bir WAV dosyası seçilir, çekirdek ve parametre belirlenir, "Filtrele" ile sonuç çizilir, "Kaydet" ile yeni WAV yazılır.
+Ek Araçlar sekmesinde sekiz alt sekme bulunur: Bloklu, Fark Denklemi, Bağlantılar, Ters Konvolüsyon, Korelasyon, Sürekli Zaman, Ses ve 2B Görüntü. Bloklu alt sekmesi ana ekrandaki sinyalleri kullanır; diğerleri kendi giriş alanlarına sahiptir. Ses alt sekmesinde bir WAV dosyası seçilir, çekirdek ve parametre belirlenir, "Filtrele" ile dalga formları ve genlik spektrumları çizilir, "WAV Kaydet" ile yeni WAV yazılır.
 
 Kısayollar: ``Ctrl+Enter`` hesapla, ``Ctrl+L`` temizle, ``Ctrl+S`` oturum kaydet, ``Ctrl+O`` oturum aç, ``Space`` animasyon oynat/duraklat, ``F1`` yardım. Görünüm menüsünden açık/koyu tema ve yazı boyutu değiştirilebilir; bu ayarlar kullanıcı ayar dosyasında saklanır.
 
-Sorun giderme: Geçersiz girişlerde Türkçe uyarı penceresi çıkar ve ayrıntı günlük dosyasına yazılır. WAV dosyası okunamıyorsa dosyanın PCM kodlamalı olduğundan emin olun. Ekran görüntüsü alınamıyorsa ``mss`` paketinin kurulu olduğunu kontrol edin.
+Sorun giderme: Geçersiz girişlerde Türkçe uyarı penceresi çıkar ve ayrıntı ``~/.konvolusyon_lab/konvolusyon.log`` günlük dosyasına yazılır. WAV dosyası okunamıyorsa dosyanın PCM kodlamalı olduğundan emin olun. Ekran görüntüsü alınamıyorsa ``mss`` paketinin kurulu olduğunu kontrol edin.
 """
 
 
@@ -1356,6 +1508,25 @@ def _rapor_olustur(mevcut: bool) -> Path:
             sys.stderr.write(f"Uyarı: ekran görüntüleri yenilenemedi: {exc}\n")
 
     rapor = Rapor()
+    test = _test_ozeti()
+    if not test["gecti"] or test["kapsam"] is None:
+        raise RuntimeError(
+            "test_sonuclari.txt eksik veya kapsam satırı yok; önce testleri "
+            "--cov ile çalıştırıp çıktıyı bu dosyaya yazın."
+        )
+
+    def _kapak_degeri(anahtar: str) -> str:
+        deger = icerik.KAPAK[anahtar]
+        return "....................................." if deger.startswith("[") else deger
+
+    rapor.degiskenler = {
+        "TEST_SAYISI": str(test["gecti"]),
+        "KAPSAM": str(test["kapsam"]),
+        "TEST_DOSYASI": str(len(test["dosyalar"])),
+        "AD_SOYAD": _kapak_degeri("ad_soyad"),
+        "OGRENCI_NO": _kapak_degeri("ogrenci_no"),
+        "TARIH": _kapak_degeri("tarih"),
+    }
     rapor.kapak()
     rapor.on_bolum()
     rapor.govdeye_gec()
@@ -1377,107 +1548,60 @@ def _rapor_olustur(mevcut: bool) -> Path:
     return rapor.kaydet(CIKTI)
 
 
-def _sinus_genlik_hesapla() -> dict[str, float]:
-    """10 örnekli hareketli ortalamanın iki frekanstaki genlik oranını ölçer.
-
-    Returns:
-        Normalize frekans anahtarlarıyla genlik oranları; örneğin
-        ``{"0.02": 0.98, "0.20": 0.62}``.
-    """
-    h = dikdortgen(0, 10)
-    genlikler: dict[str, float] = {}
-    for frekans in (0.02, 0.20):
-        x = sinus(frekans=frekans, uzunluk=80)
-        y = konvolusyon(x, h, "vektor")
-        genlikler[f"{frekans:.2f}"] = float(
-            np.max(np.abs(y.degerler)) / np.max(np.abs(x.degerler))
-        )
-    return genlikler
-
-
-def _kesisim_noktasi(
-    satirlar: Sequence[dict[str, Any]], uzunluklar: Sequence[int]
-) -> float:
-    """FFT'nin doğrudan toplamı geçtiği ilk uzunluğu (çift katlama) bulur.
-
-    Args:
-        satirlar: ``tarama`` çıktısı.
-        uzunluklar: Artan sıradaki taranan uzunluklar.
-
-    Returns:
-        Kesişim uzunluğu; bulunamazsa en büyük uzunluk.
-    """
-    fft = {int(s["n"]): float(s["medyan_ms"]) for s in satirlar if s["yontem"] == "fft"}
-    dogrudan = {
-        int(s["n"]): float(s["medyan_ms"])
-        for s in satirlar
-        if s["yontem"] == "dogrudan"
-    }
-    sirali = sorted(int(n) for n in uzunluklar)
-    for n in sirali[:-1]:
-        if n in fft and n * 2 in fft and n in dogrudan and n * 2 in dogrudan:
-            if fft[n] < dogrudan[n] and fft[n * 2] >= dogrudan[n * 2]:
-                return float(n * 2)
-    return float(sirali[-1])
-
-
 def _mevcut_bilgi() -> dict[str, Any]:
-    """Şekilleri yeniden üretmeden, mevcut dosyalarla gerekli bilgiyi kurar."""
-    from konvolusyon import (
-        hepsini_dogrula,
-    )
-    from konvolusyon.performans import tarama
-    from konvolusyon.sinyaller import ustel
+    """Şekilleri yeniden üretmeden, mevcut dosyalarla gerekli bilgiyi kurar.
+
+    Sayısal değerler şekil üreticisiyle aynı yardımcılardan hesaplanır;
+    performans ölçümü, şekil üretilirken saklanan dosyadan okunur. Böylece
+    tablolar ile şekiller hiçbir zaman farklı ölçümlerden gelmez.
+    """
+    from konvolusyon import hepsini_dogrula
+    from konvolusyon.sinyaller import birim_basamak, ustel
 
     y = konvolusyon(dikdortgen(0, 4), dikdortgen(0, 4), "dogrudan")
-    a = 0.5
-    b = 0.9
-    y05 = konvolusyon(ustel(a, 0, 40), Sinyal(np.ones(12), 0), "vektor")
-    y09 = konvolusyon(ustel(b, 0, 40), Sinyal(np.ones(12), 0), "vektor")
-    n05 = y05.indisler[:40]
-    n09 = y09.indisler[:40]
-    h_lti = {
-        "hareketli_ortalama": lti_analizi(Sinyal(np.ones(5) / 5.0, 0)),
-        "iir": lti_analizi(ustel(0.8, 0, 40)),
-        "fark_alici": lti_analizi(Sinyal([1.0, -1.0], 0)),
+    ustel_sonuc: dict[str, Sinyal] = {}
+    ustel_kapali: dict[str, np.ndarray] = {}
+    for a in (0.5, 0.9):
+        sonuc = konvolusyon(ustel(a, 0, 40), birim_basamak(0, 0, 40), "vektor")
+        n = sonuc.indisler[:40]
+        ustel_sonuc[str(a)] = sonuc
+        ustel_kapali[str(a)] = (1 - a ** (n + 1)) / (1 - a)
+    lti = {
+        anahtar: lti_analizi(h, ifade_kaynakli=kesik)
+        for anahtar, (h, kesik) in grafik_uret.lti_sistemleri().items()
     }
-    performans_uzunluklari = [16, 32, 64, 128, 256, 512]
-    performans_satir = tarama(performans_uzunluklari, tekrar=5, tohum=7)
+    performans_satir = grafik_uret.performans_yukle()
+    cikti = grafik_uret.CIKTI
     return {
         "dikdortgen_y": y,
-        "ustel_sonuc": {"0.5": y05, "0.9": y09},
-        "ustel_kapali": {
-            "0.5": (1 - a ** (n05 + 1)) / (1 - a),
-            "0.9": (1 - b ** (n09 + 1)) / (1 - b),
-        },
-        "sinus_genlik": _sinus_genlik_hesapla(),
+        "ustel_sonuc": ustel_sonuc,
+        "ustel_kapali": ustel_kapali,
+        "sinus_genlik": grafik_uret.sinus_genlik_oranlari(),
         "kaymis_y": konvolusyon(
             Sinyal([1, 2, 3, 2, 1], -3), Sinyal([0.5, 1.0, 0.5], 2), "dogrudan"
         ),
-        "yanki": grafik_uret.CIKTI / "sekil_ornek_yanki.png",
-        "rastgele": grafik_uret.CIKTI / "sekil_ornek_rastgele.png",
-        "kaymis": grafik_uret.CIKTI / "sekil_ornek_kaymis.png",
-        "dikdortgen": grafik_uret.CIKTI / "sekil_ornek_dikdortgen.png",
-        "ustel": grafik_uret.CIKTI / "sekil_ornek_ustel.png",
-        "sinus": grafik_uret.CIKTI / "sekil_ornek_sinus.png",
-        "ozellik_fark": grafik_uret.CIKTI / "sekil_ozellik_fark.png",
-        "ozellik_karsilastirma": grafik_uret.CIKTI / "sekil_ozellik_karsilastirma.png",
-        "ozellik_sonuc": hepsini_dogrula(
-            Sinyal([1.0, 2.0, 3.0], 0), Sinyal([0.5, 1.0, 0.5], 0), Sinyal([1.0, -1.0, 1.0], 0)
-        ),
-        "lti": h_lti,
-        "lti_giris_cikis": grafik_uret.CIKTI / "sekil_lti_giris_cikis.png",
-        "performans": grafik_uret.CIKTI / "sekil_performans.png",
+        "yanki": cikti / "sekil_ornek_yanki.png",
+        "rastgele": cikti / "sekil_ornek_rastgele.png",
+        "kaymis": cikti / "sekil_ornek_kaymis.png",
+        "dikdortgen": cikti / "sekil_ornek_dikdortgen.png",
+        "ustel": cikti / "sekil_ornek_ustel.png",
+        "sinus": cikti / "sekil_ornek_sinus.png",
+        "ozellik_fark": cikti / "sekil_ozellik_fark.png",
+        "ozellik_karsilastirma": cikti / "sekil_ozellik_karsilastirma.png",
+        "ozellik_sonuc": hepsini_dogrula(*grafik_uret.ozellik_sinyalleri()),
+        "lti": lti,
+        "lti_giris_cikis": cikti / "sekil_lti_giris_cikis.png",
+        "performans": cikti / "sekil_performans.png",
         "performans_satir": performans_satir,
-        "kesisim": _kesisim_noktasi(performans_satir, performans_uzunluklari),
-        "bloklu": grafik_uret.CIKTI / "sekil_katman_c_bloklu.png",
-        "fark": grafik_uret.CIKTI / "sekil_katman_c_fark.png",
-        "baglanti": grafik_uret.CIKTI / "sekil_katman_c_baglanti.png",
-        "dekonvolusyon": grafik_uret.CIKTI / "sekil_katman_c_dekonvolusyon.png",
-        "korelasyon": grafik_uret.CIKTI / "sekil_katman_c_korelasyon.png",
-        "surekli": grafik_uret.CIKTI / "sekil_katman_c_surekli.png",
-        "ses": grafik_uret.CIKTI / "sekil_katman_c_ses.png",
-        "iki_b": grafik_uret.CIKTI / "sekil_katman_c_2b.png",
+        "performans_ozet": grafik_uret.performans_ozeti(performans_satir),
+        "bloklu": cikti / "sekil_katman_c_bloklu.png",
+        "fark": cikti / "sekil_katman_c_fark.png",
+        "baglanti": cikti / "sekil_katman_c_baglanti.png",
+        "dekonvolusyon": cikti / "sekil_katman_c_dekonvolusyon.png",
+        "korelasyon": cikti / "sekil_katman_c_korelasyon.png",
+        "surekli": cikti / "sekil_katman_c_surekli.png",
+        "ses": cikti / "sekil_katman_c_ses.png",
+        "iki_b": cikti / "sekil_katman_c_2b.png",
     }
 
 

@@ -67,7 +67,7 @@ Ek kontroller:
 python -m pytest -q
 ```
 
-Beklenen sonuç: **470 passed**.
+Beklenen sonuç: **595 passed**.
 
 Kapsam ve kod kalitesi (isteğe bağlı):
 

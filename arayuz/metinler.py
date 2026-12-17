@@ -21,6 +21,8 @@ METINLER: dict[str, str] = {
     "hata": "Hata",
     "uyari": "Uyarı",
     "bilgi": "Bilgi",
+    "hata_bellek": "Bellek yetersiz. Daha kısa sinyal veya FFT yöntemini deneyin.",
+    "hata_beklenmeyen": "Beklenmeyen bir hata oluştu ({tur}): {ayrinti}\nAyrıntı günlük dosyasına yazıldı.",
     # Sekmeler
     "sekme_konvolusyon": "Konvolüsyon",
     "sekme_animasyon": "Adım Adım",
@@ -28,8 +30,6 @@ METINLER: dict[str, str] = {
     "sekme_lti": "LTI Analizi",
     "sekme_karsilastirma": "Karşılaştırma",
     "sekme_ek_araclar": "Ek Araçlar",
-    "sekme_yakinda": "Bu sekme Aşama 4'te eklenecek.",
-    "sekme_yakinda_baslik": "{ad} — yapım aşamasında",
     # Sinyal girişi
     "kaynak": "Kaynak",
     "kaynak_elle": "Elle",
@@ -75,6 +75,12 @@ METINLER: dict[str, str] = {
     "veri_yok": "Veri yok",
     "hesaplaniyor": "Hesaplanıyor…",
     "iptal_edildi": "Hesaplama iptal edildi.",
+    "girdi_degisti": "Girdi değişti; y[n] önceki hesaba ait. Güncellemek için Hesapla'ya basın.",
+    "yontem_cok_yavas": (
+        "{n}×{m} örnek için '{yontem}' yöntemi çok yavaş veya bellek açısından "
+        "pahalı. 'Otomatik' ya da 'FFT tabanlı' yöntemi seçin."
+    ),
+    "alt_tasma": " | UYARI: sonuç tamamen sıfır; olası alt taşma",
     "hazir_degil": "Önce Hesapla düğmesine basın.",
     "grafik_kaydedildi": "Grafik kaydedildi: {yol}",
     "sonuc_kaydedildi": "Sonuç kaydedildi: {yol}",
@@ -87,7 +93,7 @@ METINLER: dict[str, str] = {
     "durum_ozet": (
         "Yöntem: {yontem} | Süre: {sure:.2f} ms | N={n}, M={m}, "
         "N+M−1={uzunluk} | n∈[{bas}, {son}] | maks={maks} (n={maks_n}) | "
-        "Σy={toplam} | E={enerji:.4g}"
+        "Σy={toplam} | E={enerji}"
     ),
     # Menü
     "menu_dosya": "Dosya",
@@ -127,7 +133,9 @@ METINLER: dict[str, str] = {
         "  hız ve tabloyla konvolüsyon görünümü.\n"
         "• Özellikler: değişme, birleşme, dağılma vb. tek tuşla doğrulanır.\n"
         "• LTI Analizi: nedensellik, BIBO, basamak yanıtı, DTFT genlik/faz.\n"
-        "• Karşılaştırma: 5 yöntemin fark matrisi ve log-log süre taraması.\n\n"
+        "• Karşılaştırma: 5 yöntemin fark matrisi ve log-log süre taraması.\n"
+        "• Ek Araçlar: bloklu konvolüsyon, fark denklemi, bağlantılar, ters\n"
+        "  konvolüsyon, korelasyon, sürekli zaman, ses ve 2B görüntü.\n\n"
         "Kısayollar: Ctrl+Enter hesapla, Ctrl+L temizle, Ctrl+S kaydet,\n"
         "Ctrl+O oturum aç, F1 yardım, Space animasyonu oynat/duraklat."
     ),
@@ -144,7 +152,7 @@ METINLER: dict[str, str] = {
     "hakkinda_baslik": "Hakkında",
     "hakkinda_metni": (
         "Konvolüsyon Laboratuvarı\n"
-        "Sinyaller ve Sistemler dönem projesi\n\n"
+        "Sistemler ve Sinyal İşleme dersi dönem projesi\n\n"
         "Ayrık zamanlı konvolüsyon, LTI analizi ve görselleştirme.\n"
         "Sürüm: {surum}"
     ),
@@ -222,7 +230,7 @@ METINLER: dict[str, str] = {
     "lti_kesme": "Not: {uyari}",
     "lti_kanal_h": "h[n] (dürtü yanıtı)",
     "lti_kanal_s": "s[n] (basamak yanıtı)",
-    "lti_kanal_hf": "|H(e^{jω})|",
+    "lti_kanal_hf": r"$|H(e^{j\omega})|$",
     "lti_kanal_faz": "Faz (rad)",
     "lti_kanal_gd": "Grup gecikmesi",
     "lti_kanal_cikis": "Giriş x[n] ve çıkış y[n]",
@@ -286,6 +294,7 @@ METINLER: dict[str, str] = {
     "ek_baglanti_tur": "Bağlantı türü",
     "ek_baglanti_sonuc": "Eşdeğer dürtü yanıtı",
     "ek_ters_ozet": "Ters konvolüsyon tamamlandı; maks |artık| = {fark:.3g}",
+    "ek_ters_uyari": "UYARI: artık yüksek ({fark:.3g}); y, h ile tam bölünmüyor veya problem kararsız.",
     "ek_ters_sonuc": "Geri bulunan x[n]",
     "ek_ters_artik": "Artık (y − x*h)",
     "ek_korelasyon_ozet": "Korelasyon uzunluğu: {n} (normalize edildi)",
@@ -303,6 +312,8 @@ METINLER: dict[str, str] = {
     "ek_ses_ozet": "Filtreleme tamamlandı; {n} örnek.",
     "ek_ses_once": "Önce (giriş)",
     "ek_ses_sonra": "Sonra (filtrelenmiş)",
+    "ek_ses_spektrum": "Genlik spektrumu",
+    "ek_ses_olceklendi": " (tepe genlik {tepe:.2f} olduğundan kırpılmaması için ölçeklendi)",
     "ek_ses_uyari": "Önce bir WAV dosyası seçip filtreleyin.",
     "ek_2b_veri_yok": "2B veri yok.",
     "ek_2b_ozet": "Giriş {h}×{w}; çekirdek {kh}×{kw}; çıkış full konvolüsyon.",

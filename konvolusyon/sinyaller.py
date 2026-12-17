@@ -12,7 +12,33 @@ import numpy as np
 
 from .hatalar import GecersizSinyalHatasi
 from .ifade import ifade_degerlendir
-from .sinyal import Sinyal
+from .sinyal import MAKS_BASLANGIC, Sinyal
+from .yardimci import MAKS_SINYAL_UZUNLUGU
+
+_FAZ_TOLERANSI = 1e-9
+"""Periyodik sinyallerde kayan nokta yuvarlamasını yutan çevrim toleransı."""
+
+
+def _sonlu(**degerler: float) -> None:
+    """Üreteç parametrelerinin sonlu olduğunu denetler."""
+    for ad, deger in degerler.items():
+        if not np.isfinite(deger):
+            raise GecersizSinyalHatasi(f"'{ad}' parametresi sonlu bir sayı olmalı.")
+
+
+def _cevrim_kesri(cevrim: np.ndarray) -> np.ndarray:
+    """Çevrim sayısının ``[0, 1)`` aralığındaki kesrini döndürür.
+
+    ``0.1 * 10`` gibi çarpımlar tamsayının çok az altına düşebilir; tolerans,
+    bu örneklerin yanlışlıkla önceki periyodun sonuna sayılmasını önler.
+    """
+    return np.asarray(np.maximum(cevrim - np.floor(cevrim + _FAZ_TOLERANSI), 0.0))
+
+
+def _uretec(tohum: int | None) -> np.random.Generator:
+    if tohum is not None and int(tohum) < 0:
+        raise GecersizSinyalHatasi("Rastgele tohum negatif olamaz.")
+    return np.random.default_rng(tohum)
 
 
 def _zaman(baslangic: int, uzunluk: int) -> np.ndarray:
@@ -22,6 +48,14 @@ def _zaman(baslangic: int, uzunluk: int) -> np.ndarray:
         raise GecersizSinyalHatasi("Uzunluk tamsayı olmalı.")
     if int(uzunluk) < 1:
         raise GecersizSinyalHatasi("Uzunluk en az 1 olmalı.")
+    if int(uzunluk) > MAKS_SINYAL_UZUNLUGU:
+        raise GecersizSinyalHatasi(
+            f"Uzunluk en fazla {MAKS_SINYAL_UZUNLUGU} olabilir."
+        )
+    if abs(int(baslangic)) > MAKS_BASLANGIC:
+        raise GecersizSinyalHatasi(
+            f"Başlangıç indeksi çok büyük (|n| > {MAKS_BASLANGIC})."
+        )
     return np.arange(int(baslangic), int(baslangic) + int(uzunluk), dtype=int)
 
 
@@ -85,6 +119,7 @@ def ucgen(
     if uzunluk == 1:
         degerler = np.array([genlik], dtype=float)
     else:
+        _sonlu(genlik=genlik)
         merkez = (uzunluk - 1) / 2.0
         degerler = genlik * (1.0 - np.abs(n - baslangic - merkez) / merkez)
     return Sinyal(degerler, baslangic, "ucgen")
@@ -97,6 +132,7 @@ def rampa(
 ) -> Sinyal:
     """``egim * (n - baslangic)`` doğrusal rampa sinyali."""
     n = _zaman(baslangic, uzunluk)
+    _sonlu(egim=egim)
     return Sinyal(egim * (n - baslangic).astype(float), baslangic, "rampa")
 
 
@@ -132,7 +168,8 @@ def ustel(
     """``a**n`` üstel sinyali (``a`` gerçek veya karmaşık olabilir)."""
     n = _zaman(baslangic, uzunluk)
     try:
-        degerler = np.power(a, n)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            degerler = np.power(a, n)
     except (ValueError, ZeroDivisionError) as exc:
         raise GecersizSinyalHatasi(
             "Üstel sinyal bu taban ve indekslerle hesaplanamadı."
@@ -159,6 +196,7 @@ def sinus(
 ) -> Sinyal:
     """``genlik * sin(2*pi*frekans*n + faz)`` sinyali (frekans: çevrim/örnek)."""
     n = _zaman(baslangic, uzunluk)
+    _sonlu(genlik=genlik, frekans=frekans, faz=faz)
     return Sinyal(
         genlik * np.sin(2.0 * np.pi * frekans * n + faz),
         baslangic,
@@ -175,6 +213,7 @@ def kosinus(
 ) -> Sinyal:
     """``genlik * cos(2*pi*frekans*n + faz)`` sinyali."""
     n = _zaman(baslangic, uzunluk)
+    _sonlu(genlik=genlik, frekans=frekans, faz=faz)
     return Sinyal(
         genlik * np.cos(2.0 * np.pi * frekans * n + faz),
         baslangic,
@@ -192,7 +231,11 @@ def sonumlu_sinus(
 ) -> Sinyal:
     """``genlik * exp(-sonum*(n-baslangic)) * sin(...)`` sönümlü sinüs."""
     n = _zaman(baslangic, uzunluk)
-    zarf = np.exp(-sonum * (n - baslangic))
+    _sonlu(genlik=genlik, frekans=frekans, sonum=sonum, faz=faz)
+    with np.errstate(over="ignore"):
+        zarf = np.exp(-sonum * (n - baslangic))
+    if not np.all(np.isfinite(zarf)):
+        raise GecersizSinyalHatasi("Sönüm katsayısı bu uzunlukta taşmaya yol açıyor.")
     return Sinyal(
         genlik * zarf * np.sin(2.0 * np.pi * frekans * n + faz),
         baslangic,
@@ -207,10 +250,21 @@ def kare_dalga(
     baslangic: int = 0,
     uzunluk: int = 40,
 ) -> Sinyal:
-    """İşareti sinüsün işaretine göre değişen kare dalga."""
+    """Yüzde 50 doluluklu kare dalga: ilk yarı periyot ``+``, ikinci yarı ``-``.
+
+    İşaret, ``sin`` değerinden değil çevrim kesrinden belirlenir; böylece
+    ``sin(π)`` ve ``sin(2π)`` noktalarındaki yuvarlama işareti bozmaz ve
+    sinyal tam periyodik kalır.
+
+    Example:
+        >>> kare_dalga(frekans=0.25, uzunluk=8).degerler.tolist()
+        [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+    """
     n = _zaman(baslangic, uzunluk)
-    deger = np.sin(2.0 * np.pi * frekans * n + faz)
-    return Sinyal(np.where(deger >= 0.0, genlik, -genlik), baslangic, "kare_dalga")
+    _sonlu(genlik=genlik, frekans=frekans, faz=faz)
+    kesir = _cevrim_kesri(frekans * n + faz / (2.0 * np.pi))
+    pozitif = kesir < 0.5 - _FAZ_TOLERANSI
+    return Sinyal(np.where(pozitif, genlik, -genlik), baslangic, "kare_dalga")
 
 
 def testere_disi(
@@ -220,10 +274,11 @@ def testere_disi(
     baslangic: int = 0,
     uzunluk: int = 40,
 ) -> Sinyal:
-    """``[-1, 1]`` aralığında testere dişi sinyali."""
+    """``[-genlik, genlik)`` aralığında, ``n = baslangic``'ta başlayan testere dişi."""
     n = _zaman(baslangic, uzunluk)
+    _sonlu(genlik=genlik, frekans=frekans, faz=faz)
     faz_cevrim = faz / (2.0 * np.pi)
-    degerler = 2.0 * (np.mod(frekans * (n - baslangic) + faz_cevrim, 1.0)) - 1.0
+    degerler = 2.0 * _cevrim_kesri(frekans * (n - baslangic) + faz_cevrim) - 1.0
     return Sinyal(genlik * degerler, baslangic, "testere_disi")
 
 
@@ -238,6 +293,8 @@ def darbe_katarı(
         raise GecersizSinyalHatasi("Periyot tamsayı olmalı.")
     if int(periyot) < 1:
         raise GecersizSinyalHatasi("Periyot en az 1 olmalı.")
+    if int(periyot) > MAKS_BASLANGIC:
+        raise GecersizSinyalHatasi(f"Periyot çok büyük (> {MAKS_BASLANGIC}).")
     n = _zaman(baslangic, uzunluk)
     return Sinyal(
         np.where((n - baslangic) % int(periyot) == 0, genlik, 0.0),
@@ -253,14 +310,13 @@ def gauss(
     uzunluk: int = 21,
 ) -> Sinyal:
     """Gauss (çan) eğrisi biçiminde sinyal."""
+    _sonlu(ortalama=ortalama, standart_sapma=standart_sapma)
     if standart_sapma <= 0:
         raise GecersizSinyalHatasi("Standart sapma pozitif olmalı.")
     n = _zaman(baslangic, uzunluk)
-    return Sinyal(
-        np.exp(-0.5 * ((n - ortalama) / standart_sapma) ** 2),
-        baslangic,
-        "gauss",
-    )
+    with np.errstate(over="ignore"):
+        degerler = np.exp(-0.5 * ((n - ortalama) / standart_sapma) ** 2)
+    return Sinyal(degerler, baslangic, "gauss")
 
 
 def sinc(
@@ -271,6 +327,7 @@ def sinc(
 ) -> Sinyal:
     """Normalize edilmiş sinc: ``kesim * sinc(kesim*(n-merkez))``."""
     n = _zaman(baslangic, uzunluk)
+    _sonlu(kesim=kesim, merkez=merkez)
     return Sinyal(kesim * np.sinc(kesim * (n - merkez)), baslangic, "sinc")
 
 
@@ -301,7 +358,10 @@ def rastgele_uniform(
 ) -> Sinyal:
     """Düzgün dağılımlı rastgele sinyal (tohum ayarlanabilir)."""
     n = _zaman(baslangic, uzunluk)
-    rng = np.random.default_rng(tohum)
+    _sonlu(alt=alt, ust=ust)
+    if ust < alt or not np.isfinite(ust - alt):
+        raise GecersizSinyalHatasi("Üst sınır alt sınırdan küçük olamaz.")
+    rng = _uretec(tohum)
     return Sinyal(rng.uniform(alt, ust, n.size), baslangic, "rastgele_uniform")
 
 
@@ -313,10 +373,11 @@ def rastgele_gauss(
     tohum: int | None = None,
 ) -> Sinyal:
     """Gauss dağılımlı rastgele sinyal (tohum ayarlanabilir)."""
+    _sonlu(ortalama=ortalama, standart_sapma=standart_sapma)
     if standart_sapma < 0:
         raise GecersizSinyalHatasi("Standart sapma negatif olamaz.")
     n = _zaman(baslangic, uzunluk)
-    rng = np.random.default_rng(tohum)
+    rng = _uretec(tohum)
     return Sinyal(
         rng.normal(ortalama, standart_sapma, n.size),
         baslangic,

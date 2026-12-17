@@ -19,6 +19,7 @@ import numpy as np
 from .cekirdek import konvolusyon
 from .hatalar import GecersizSinyalHatasi, YontemHatasi
 from .sinyal import Sinyal
+from .yardimci import MAKS_SINYAL_UZUNLUGU
 
 VARSAYILAN_BLOK_BOYUTU = 128
 """Blok boyutu belirtilmediğinde kullanılan örnek sayısı."""
@@ -63,6 +64,10 @@ def _blok_boyutu_dogrula(blok_boyutu: int) -> int:
         raise GecersizSinyalHatasi("Blok boyutu tamsayı olmalı.")
     if int(blok_boyutu) < 1:
         raise GecersizSinyalHatasi("Blok boyutu en az 1 olmalı.")
+    if int(blok_boyutu) > MAKS_SINYAL_UZUNLUGU:
+        raise GecersizSinyalHatasi(
+            f"Blok boyutu en fazla {MAKS_SINYAL_UZUNLUGU} olabilir."
+        )
     return int(blok_boyutu)
 
 

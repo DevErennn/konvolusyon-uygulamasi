@@ -76,6 +76,18 @@ _FONKSIYONLAR: dict[str, Callable[..., Any]] = {
     "maximum": np.maximum,
 }
 
+_ARGUMAN_SAYILARI: dict[str, tuple[int, ...]] = {
+    "where": (3,),
+    "heaviside": (1, 2),
+    "minimum": (2,),
+    "maximum": (2,),
+}
+"""Tek argümanlı olmayan fonksiyonların kabul ettiği argüman sayıları.
+
+NumPy fonksiyonlarının fazladan konumsal argümanı ``out`` dizisidir;
+``sin(n, n)`` gibi bir çağrının ``n``'nin üzerine yazması böylece önlenir.
+"""
+
 _SABITLER: dict[str, Any] = {
     "pi": np.pi,
     "e": np.e,
@@ -94,6 +106,13 @@ def _derinlik(dugum: ast.AST, mevcut: int = 0) -> int:
     for cocuk in ast.iter_child_nodes(dugum):
         en_derin = max(en_derin, _derinlik(cocuk, mevcut + 1))
     return en_derin
+
+
+def _desteklenmeyen_islec(islec: ast.operator) -> GecersizIfadeHatasi:
+    """Desteklenmeyen ikili işleç için yol gösteren hata üretir."""
+    if isinstance(islec, ast.BitXor):
+        return GecersizIfadeHatasi("Üs almak için '^' yerine '**' kullanın (ör. 0.5**n).")
+    return GecersizIfadeHatasi(f"Desteklenmeyen ikili işleç: {type(islec).__name__}.")
 
 
 def _sabit_deger(dugum: ast.AST) -> Any | None:
@@ -178,9 +197,7 @@ def _degerlendir(dugum: ast.AST, n: np.ndarray) -> Any:
     if isinstance(dugum, ast.BinOp):
         islec = _IKILI_ISLEMLER.get(type(dugum.op))
         if islec is None:
-            raise GecersizIfadeHatasi(
-                f"Desteklenmeyen ikili işleç: {type(dugum.op).__name__}."
-            )
+            raise _desteklenmeyen_islec(dugum.op)
         sol = _degerlendir(dugum.left, n)
         sag = _degerlendir(dugum.right, n)
         if isinstance(dugum.op, ast.Pow):
@@ -201,7 +218,8 @@ def _degerlendir(dugum: ast.AST, n: np.ndarray) -> Any:
             raise GecersizIfadeHatasi(
                 f"Desteklenmeyen tekli işleç: {type(dugum.op).__name__}."
             )
-        return tekli_islec(_degerlendir(dugum.operand, n))
+        # Mantıksal sonuç 0/1 sayısına çevrilir; bkz. karşılaştırmalar.
+        return tekli_islec(_degerlendir(dugum.operand, n)) * 1.0
 
     if isinstance(dugum, ast.Compare):
         sol = _degerlendir(dugum.left, n)
@@ -215,9 +233,13 @@ def _degerlendir(dugum: ast.AST, n: np.ndarray) -> Any:
                     f"Desteklenmeyen karşılaştırma: {type(islec_tur).__name__}."
                 )
             sag = _degerlendir(karsilastirici, n)
+            if np.iscomplexobj(sol) or np.iscomplexobj(sag):
+                raise GecersizIfadeHatasi("Karmaşık sayılar büyüklükçe karşılaştırılamaz.")
             sonuc = np.logical_and(sonuc, islec(sol, sag))
             sol = sag
-        return sonuc
+        # Mantıksal diziler NumPy'de '+' ile VEYA'lanır, '-' ile hata verir.
+        # 0/1 sayısına çevirmek (n>=0)-(n>=4) = u[n]-u[n-4] yazımını sağlar.
+        return np.asarray(sonuc, dtype=float)
 
     if isinstance(dugum, ast.Call):
         if not isinstance(dugum.func, ast.Name):
@@ -304,9 +326,7 @@ def _yapiyi_dogrula(dugum: ast.AST) -> None:
 
     if isinstance(dugum, ast.BinOp):
         if type(dugum.op) not in _IKILI_ISLEMLER:
-            raise GecersizIfadeHatasi(
-                f"Desteklenmeyen ikili işleç: {type(dugum.op).__name__}."
-            )
+            raise _desteklenmeyen_islec(dugum.op)
         _yapiyi_dogrula(dugum.left)
         _yapiyi_dogrula(dugum.right)
         return
@@ -336,6 +356,13 @@ def _yapiyi_dogrula(dugum: ast.AST) -> None:
             raise GecersizIfadeHatasi("Fonksiyonlara anahtar sözcük argümanı verilemez.")
         if any(isinstance(arg, ast.Starred) for arg in dugum.args):
             raise GecersizIfadeHatasi("Yıldızlı argüman kullanılamaz.")
+        beklenen = _ARGUMAN_SAYILARI.get(dugum.func.id, (1,))
+        if len(dugum.args) not in beklenen:
+            raise GecersizIfadeHatasi(
+                f"'{dugum.func.id}' fonksiyonu "
+                f"{' veya '.join(map(str, beklenen))} argüman alır; "
+                f"{len(dugum.args)} verildi."
+            )
         for arg in dugum.args:
             _yapiyi_dogrula(arg)
         return

@@ -19,6 +19,9 @@ import numpy as np
 from .hatalar import GecersizSinyalHatasi
 
 Sayi = float | complex
+
+MAKS_BASLANGIC = 10**12
+"""İzin verilen en büyük ``|baslangic|``; 64 bit indeks taşmasını önler."""
 Tolerans = float
 
 
@@ -96,6 +99,10 @@ class Sinyal:
 
         if isinstance(baslangic, bool) or not isinstance(baslangic, (int, np.integer)):
             raise GecersizSinyalHatasi("Başlangıç indeksi tamsayı olmalı.")
+        if abs(int(baslangic)) > MAKS_BASLANGIC:
+            raise GecersizSinyalHatasi(
+                f"Başlangıç indeksi çok büyük (|n| > {MAKS_BASLANGIC})."
+            )
         object.__setattr__(self, "baslangic", int(baslangic))
 
         if not isinstance(ad, str):

@@ -74,20 +74,21 @@ Katman A ve B tamamlanmadan Katman C'ye geçilmeyecektir.
 
 1. **Ayırıcılar:** Virgül, noktalı virgül, boşluk (sekme dahil) ve satır sonu.
 2. **Ondalık virgül kuralı:** Virgül, yalnızca iki rakam arasında **ve**
-   metinde bağımsız bir ayırıcı (noktalı virgül, satır sonu veya virgülden
-   hemen sonra gelmeyen boşluk) varsa ondalık ayırıcıdır. Aksi halde liste
+   metinde bağımsız bir ayırıcı (noktalı virgül veya virgüle bitişik olmayan
+   boşluk/satır sonu) varsa ondalık ayırıcıdır. Aksi halde liste
    ayırıcısıdır.
    - `1,5; 2,5` → `[1.5, 2.5]`
    - `1,5 2,5` → `[1.5, 2.5]`
    - `1,5` → `[1, 5]` (belirsizlik; belgelenen kural gereği liste)
    - `1, 2, 3` → `[1, 2, 3]`
+   - `1,2,3 ,4` → `[1, 2, 3, 4]`
    Bu kural `dogrulama.py` docstring'inde ve raporda ayrıntılı örneklenir.
 3. **Orijin işareti:** `{1, 2, [3], 4}` biçiminde tek bir `[...]` çifti
    kullanılır; içindeki değer `n=0` kabul edilir ve başlangıç indeksi
    `-(işaretin sırası)` olur. Örnekte başlangıç `-2`'dir.
 4. **Sayı biçimleri:** Kesirler (`1/3`), bilimsel gösterim (`1e-3`), karmaşık
    sayılar (`1+2j`, `-3j`) desteklenir. `nan`/`inf` reddedilir.
-5. **Sınırlar:** Metin 500.000 karakter, örnek sayısı varsayılan 100.000 ile
+5. **Sınırlar:** Metin 3.000.000 karakter, örnek sayısı varsayılan 100.000 ile
    sınırlıdır. Arayüzde bu sınır daha düşük tutulabilir.
 6. **Hata mesajları:** Türkçe, konum belirten ve nedeni açıklayan mesajlar
    üretilir (örn. "3. değer 'abc' sayıya çevrilemedi.").

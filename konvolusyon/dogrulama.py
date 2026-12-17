@@ -11,13 +11,17 @@ Desteklenen biçimler:
 
 Ondalık virgül kuralı (belirsizlik çözümü):
     Virgül, yalnızca iki rakam arasında **ve** metinde bağımsız bir ayırıcı
-    (noktalı virgül, satır sonu veya virgülden hemen sonra gelmeyen boşluk)
+    (noktalı virgül veya virgüle bitişik olmayan boşluk/satır sonu)
     varsa ondalık ayırıcı sayılır. Aksi halde liste ayırıcısıdır. Örnekler:
 
     * ``"1,5; 2,5"`` → ``[1.5, 2.5]`` (noktalı virgül bağımsız ayırıcı)
     * ``"1,5 2,5"`` → ``[1.5, 2.5]`` (aradaki boşluk bağımsız ayırıcı)
     * ``"1,5"`` → ``[1, 5]`` (bağımsız ayırıcı yok; virgül listedir)
-    * ``"1, 2, 3"`` → ``[1, 2, 3]`` (virgülden sonra boşluk var)
+    * ``"1, 2, 3"`` → ``[1, 2, 3]`` (boşluk virgüle bitişik)
+    * ``"1,2,3 ,4"`` → ``[1, 2, 3, 4]`` (boşluk virgüle bitişik)
+
+Word/PDF'ten yapıştırılan tipografik eksi işaretleri (``−``, ``–``) normal
+eksiye çevrilir.
 """
 
 from __future__ import annotations
@@ -29,28 +33,25 @@ import numpy as np
 
 from .hatalar import GirdiAyristirmaHatasi
 from .sinyal import Sinyal
+from .yardimci import MAKS_GIRIS_UZUNLUGU, MAKS_SINYAL_UZUNLUGU
 
-MAKS_METIN_UZUNLUGU = 500_000
-MAKS_ORNEK_SAYISI = 100_000
+MAKS_METIN_UZUNLUGU = MAKS_GIRIS_UZUNLUGU
+MAKS_ORNEK_SAYISI = MAKS_SINYAL_UZUNLUGU
 
 _KESIR_DESENI = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))/([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
 _ORIJIN_DESENI = re.compile(r"\[([^\[\]]*)\]")
 _ONDALIK_VIRGUL_DESENI = re.compile(r"(?<=\d),(?=\d)")
 _AYIRAC_DESENI = re.compile(r"[,;\s]+")
-_BOSLUK_DESENI = re.compile(r"\s")
+_BAGIMSIZ_BOSLUK_DESENI = re.compile(r"(?<![,\s])\s+(?![,\s])")
+_COKLU_VIRGUL_DESENI = re.compile(r"\d,\d+,\d")
+_TIPOGRAFIK_EKSI = str.maketrans({"\u2212": "-", "\u2013": "-"})
 
 
 def _virgul_ondalik_mi(metin: str) -> bool:
     """Virgülün ondalık ayırıcı olarak yorumlanıp yorumlanmayacağını belirler."""
     if _ONDALIK_VIRGUL_DESENI.search(metin) is None:
         return False
-    if any(ayirici in metin for ayirici in (";", "\n", "\r")):
-        return True
-    for eslesme in _BOSLUK_DESENI.finditer(metin):
-        onceki = metin[eslesme.start() - 1] if eslesme.start() > 0 else ""
-        if onceki != ",":
-            return True
-    return False
+    return ";" in metin or _BAGIMSIZ_BOSLUK_DESENI.search(metin) is not None
 
 
 def _belirtecleyici(metin: str, virgul_ondalik: bool) -> list[str]:
@@ -135,7 +136,7 @@ def sayi_listesi_ayristir(
     if maks_uzunluk < 1:
         raise GirdiAyristirmaHatasi("Maksimum uzunluk pozitif olmalı.")
 
-    temiz = metin.strip()
+    temiz = metin.strip().translate(_TIPOGRAFIK_EKSI)
     if not temiz:
         raise GirdiAyristirmaHatasi(
             "Giriş boş. Örnek: '1, 2, 3' veya '{1, 2, [3], 4}'."
@@ -153,6 +154,11 @@ def sayi_listesi_ayristir(
             raise GirdiAyristirmaHatasi("Süslü parantezler arası boş.")
 
     virgul_ondalik = _virgul_ondalik_mi(temiz)
+    if virgul_ondalik and _COKLU_VIRGUL_DESENI.search(temiz):
+        raise GirdiAyristirmaHatasi(
+            "Virgül hem ondalık hem liste ayırıcısı gibi kullanılmış. Değerleri "
+            "tek tür ayırıcıyla yazın; örnek: '1, 2, 3' veya '1,5; 2,5'."
+        )
 
     orijin_metni: str | None = None
     if "[" in temiz or "]" in temiz:
@@ -166,6 +172,11 @@ def sayi_listesi_ayristir(
         orijin_metni = eslesme.group(1).strip()
         if not orijin_metni:
             raise GirdiAyristirmaHatasi("Orijin işaretinin içi boş: '[]'.")
+        if len(_belirtecleyici(orijin_metni, virgul_ondalik)) > 1:
+            raise GirdiAyristirmaHatasi(
+                "Köşeli parantez yalnızca n=0 örneğini işaretler: '1, [2], 3'. "
+                "Listeyi parantezsiz yazın."
+            )
         if virgul_ondalik:
             orijin_metni = _ONDALIK_VIRGUL_DESENI.sub(".", orijin_metni)
         temiz = f"{temiz[: eslesme.start()]} ORIJIN {temiz[eslesme.end():]}"

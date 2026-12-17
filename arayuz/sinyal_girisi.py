@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-import numpy as np
-
 from konvolusyon.dogrulama import metinden_sinyal
 from konvolusyon.dosya_io import sinyal_oku
 from konvolusyon.hatalar import GirdiAyristirmaHatasi, KonvolusyonHatasi
@@ -41,8 +39,10 @@ from konvolusyon.sinyaller import (
     ucgen,
     ustel,
 )
+from konvolusyon.yardimci import sayi_metni
 
 from .metinler import METINLER as M
+from .ortak import ondalik_oku, tamsayi_oku
 
 
 @dataclass(frozen=True)
@@ -145,38 +145,28 @@ HAZIR_TANIMLAR: dict[str, tuple[Callable[..., Sinyal], tuple[Parametre, ...]]] =
     ),
 }
 
+SONSUZ_SINYALLER = frozenset(
+    {
+        "Birim basamak u[n−k]",
+        "Rampa",
+        "Üstel aⁿ",
+        "Sinüs",
+        "Kosinüs",
+        "Sönümlü sinüs",
+        "Kare dalga",
+        "Testere dişi",
+        "Darbe katarı",
+        "Sinc",
+    }
+)
+"""Tanımı gereği sonsuz uzun olan, uygulamada pencereyle kesilen sinyaller."""
+
 KAYNAKLAR = ("Elle", "Hazır sinyal", "İfade", "Dosyadan")
 
 
-def _tamsayi(metin: str, ad: str) -> int:
-    """Metni tamsayıya çevirir; hata mesajı alan adını içerir."""
-    try:
-        return int(float(metin.strip().replace(",", ".")))
-    except (TypeError, ValueError) as exc:
-        raise GirdiAyristirmaHatasi(
-            f"{ad} tamsayı olmalı; girilen: '{metin}'."
-        ) from exc
-
-
-def _ondalik(metin: str, ad: str) -> float:
-    """Metni ondalık sayıya çevirir (virgül de kabul edilir)."""
-    try:
-        return float(metin.strip().replace(",", "."))
-    except (TypeError, ValueError) as exc:
-        raise GirdiAyristirmaHatasi(
-            f"{ad} sayı olmalı; girilen: '{metin}'."
-        ) from exc
-
-
 def sinyal_metni(sinyal: Sinyal) -> str:
-    """Bir sinyali elle giriş kutusuna yazılabilecek metne çevirir."""
-    parcalar: list[str] = []
-    for deger in sinyal.degerler:
-        if np.iscomplexobj(deger):
-            parcalar.append(f"{complex(deger).real:g}{complex(deger).imag:+g}j")
-        else:
-            parcalar.append(f"{float(deger):g}")
-    return ", ".join(parcalar)
+    """Bir sinyali elle giriş kutusuna yazılabilecek kayıpsız metne çevirir."""
+    return ", ".join(sayi_metni(deger) for deger in sinyal.degerler.tolist())
 
 
 class SinyalGirisPaneli(ttk.LabelFrame):
@@ -352,10 +342,10 @@ class SinyalGirisPaneli(ttk.LabelFrame):
     # Üretim
     # ------------------------------------------------------------------
     def _baslangic_degeri(self) -> int:
-        return _tamsayi(self._baslangic.get(), M["baslangic"])
+        return tamsayi_oku(self._baslangic.get(), M["baslangic"])
 
     def _uzunluk_degeri(self) -> int:
-        uzunluk = _tamsayi(self._uzunluk.get(), M["uzunluk"])
+        uzunluk = tamsayi_oku(self._uzunluk.get(), M["uzunluk"])
         if uzunluk < 1:
             raise GirdiAyristirmaHatasi(M["uzunluk"] + " en az 1 olmalı.")
         return uzunluk
@@ -382,9 +372,9 @@ class SinyalGirisPaneli(ttk.LabelFrame):
         for parametre in parametreler:
             metin = self._parametreler[parametre.anahtar].get()
             if parametre.tamsayi:
-                kwargs[parametre.anahtar] = _tamsayi(metin, parametre.etiket)
+                kwargs[parametre.anahtar] = tamsayi_oku(metin, parametre.etiket)
             else:
-                kwargs[parametre.anahtar] = _ondalik(metin, parametre.etiket)
+                kwargs[parametre.anahtar] = ondalik_oku(metin, parametre.etiket)
         return islev(
             baslangic=self._baslangic_degeri(),
             uzunluk=self._uzunluk_degeri(),
@@ -418,10 +408,20 @@ class SinyalGirisPaneli(ttk.LabelFrame):
             self._hata.set(str(exc))
             raise
         self._hata.set("")
+        if sinyal.ad != self.ad:
+            # Hazır üreteçler ve dosya okuyucu kendi adlarını verir; grafik ve
+            # dışa aktarılan dosyalarda panelin adı (x[n]/h[n]) görünmelidir.
+            sinyal = Sinyal(sinyal.degerler, sinyal.baslangic, self.ad)
         return sinyal
 
     def sinyal_uret_veya_none(self) -> Sinyal | None:
-        """Hata durumunda uyarı etiketini güncelleyip ``None`` döndürür."""
+        """Hata durumunda uyarı etiketini güncelleyip ``None`` döndürür.
+
+        Boş panel (ör. Temizle'den sonra) henüz hata sayılmaz.
+        """
+        if self.bos_mu:
+            self._hata.set("")
+            return None
         try:
             return self.sinyal_uret()
         except KonvolusyonHatasi:
@@ -430,6 +430,57 @@ class SinyalGirisPaneli(ttk.LabelFrame):
     # ------------------------------------------------------------------
     # Yardımcılar
     # ------------------------------------------------------------------
+    @property
+    def bos_mu(self) -> bool:
+        """Kullanıcı henüz veri girmedi mi?"""
+        kaynak = self._kaynak.get()
+        if kaynak == "Elle":
+            return not self._metin.get().strip()
+        return kaynak == "Dosyadan" and not self._yuklenen_yol
+
+    @property
+    def kesik_mi(self) -> bool:
+        """Sinyal, sonsuz bir tanımın pencereyle kesilmiş hâli olabilir mi?"""
+        kaynak = self._kaynak.get()
+        return kaynak == "İfade" or (
+            kaynak == "Hazır sinyal" and self._hazir.get() in SONSUZ_SINYALLER
+        )
+
+    def durum_al(self) -> dict[str, object]:
+        """Panelin tüm girdisini (kaynak türü dâhil) sözlük olarak döndürür."""
+        return {
+            "kaynak": self._kaynak.get(),
+            "baslangic": self._baslangic.get(),
+            "uzunluk": self._uzunluk.get(),
+            "metin": self._metin.get(),
+            "ifade": self._ifade.get(),
+            "dosya": self._dosya.get(),
+            "yol": self._yuklenen_yol,
+            "hazir": self._hazir.get(),
+            "parametreler": {a: d.get() for a, d in self._parametreler.items()},
+        }
+
+    def durum_yukle(self, durum: dict[str, object]) -> None:
+        """:meth:`durum_al` ile alınan girdiyi panele geri yükler."""
+        self._yuklenen_yol = str(durum["yol"])
+        for anahtar, degisken in (
+            ("kaynak", self._kaynak),
+            ("baslangic", self._baslangic),
+            ("uzunluk", self._uzunluk),
+            ("metin", self._metin),
+            ("ifade", self._ifade),
+            ("dosya", self._dosya),
+            ("hazir", self._hazir),
+        ):
+            degisken.set(str(durum[anahtar]))
+        self._parametreler = {}
+        self._kaynak_degisti()
+        parametreler = durum["parametreler"]
+        assert isinstance(parametreler, dict)
+        for anahtar, deger in parametreler.items():
+            if anahtar in self._parametreler:
+                self._parametreler[anahtar].set(str(deger))
+
     def dosya_sec(self) -> None:
         """Dosya seçme penceresini açar ve seçilen sinyali hatırlar."""
         yol = filedialog.askopenfilename(
